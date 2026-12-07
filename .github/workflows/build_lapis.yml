@@ -25,46 +25,43 @@ jobs:
           python3 -c "import zipfile; z=zipfile.ZipFile('tb520fu_lapis_mu_silicium_overlay.zip'); [z.extract(n, '.') for n in z.namelist() if n.startswith(('Platforms/', 'Resources/'))]"
           ls -la Platforms/Lenovo/lapisPkg Resources/Configs/lapis.toml Resources/DTBs/lapis.dtb
 
-      - name: Setup environment and build 3 TB520FU v2 variants
+      - name: Setup environment and build 3 TB520FU v3 variants
         run: |
           bash ./setup_env.sh -p apt
           export CLANGPDB_AARCH64_PREFIX=aarch64-linux-gnu-
           mkdir -p out_imgs
 
-          echo "=== [1/3] Build v2 DEBUG (SimpleFb + 100ms/line delay) ==="
+          echo "=== [1/3] Build v3 DEBUG (Clock_InitCESTA + FeatureEnabler patched) ==="
           python3 ./build_uefi.py -d lapis -r DEBUG -c
-          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v2-debug-slow.img
+          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v3-nocesta-debug.img
 
-          echo "=== [2/3] Build v2 RELEASE (SimpleFb) ==="
+          echo "=== [2/3] Build v3 RELEASE (Clock_InitCESTA + FeatureEnabler patched) ==="
           python3 ./build_uefi.py -d lapis -r RELEASE -c
-          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v2-release.img
+          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v3-nocesta-release.img
 
-          echo "=== [3/3] Build v2 DEBUG (Native DisplayDxe, best-effort) ==="
-          sed -i 's/USE_CUSTOM_DISPLAY_DRIVER      = 0/USE_CUSTOM_DISPLAY_DRIVER      = 1/' Platforms/Lenovo/lapisPkg/lapis.dsc
-          if python3 ./build_uefi.py -d lapis -r DEBUG -c && [ -f ./Mu-lapis-0.img ]; then
-            cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v2-custom-disp-debug.img
-          else
-            echo "::warning::Variant [3/3] custom DisplayDxe build failed, continuing with [1/3] and [2/3]"
-          fi
+          echo "=== [3/3] Build v3 DEBUG (+ Clock_InitSourcesSoft & Clock_InitTarget patched) ==="
+          python3 -c "p='Platforms/Lenovo/lapisPkg/Binaries/QcomPkg/Drivers/ClockDxe/ClockDxe.patched.efi'; b=bytearray(open(p,'rb').read()); r=bytes.fromhex('e0031f2ac0035fd6'); assert b[0x08E68:0x08E70]==bytes.fromhex('fd7bbda9f65701a9'); assert b[0x0D058:0x0D060]==bytes.fromhex('fd7bbea9f30b00f9'); b[0x08E68:0x08E70]=r; b[0x0D058:0x0D060]=r; open(p,'wb').write(b)"
+          python3 ./build_uefi.py -d lapis -r DEBUG -c
+          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v3-clk-safe-debug.img
           ls -lh out_imgs/
 
-      - name: Publish v2 images to GitHub Release
+      - name: Publish v3 images to GitHub Release
         if: success()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view lapis-v2 >/dev/null 2>&1; then
-            gh release upload lapis-v2 out_imgs/Mu-lapis*.img --clobber
+          if gh release view lapis-v3 >/dev/null 2>&1; then
+            gh release upload lapis-v3 out_imgs/Mu-lapis-v3*.img --clobber
           else
-            gh release create lapis-v2 out_imgs/Mu-lapis*.img --title "TB520FU (lapis) UEFI v2" --notes "Automated Mu-Silicium v2 builds for Lenovo TB520FU (lapis)"
+            gh release create lapis-v3 out_imgs/Mu-lapis-v3*.img --title "TB520FU (lapis) UEFI v3" --notes "Clock-patched Mu-Silicium builds for Lenovo TB520FU (lapis)"
           fi
 
-      - name: Upload TB520FU v2 UEFI bundle
+      - name: Upload TB520FU v3 UEFI bundle
         if: success()
         uses: actions/upload-artifact@v7
         with:
-          name: lapis-uefi-v2-bundle
-          path: out_imgs/Mu-lapis*.img
+          name: lapis-uefi-v3-bundle
+          path: out_imgs/Mu-lapis-v3*.img
           compression-level: 9
 
       - name: Upload build logs
