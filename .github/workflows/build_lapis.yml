@@ -35,7 +35,7 @@ jobs:
           cp -v Silicium-ACPI/Platforms/ZTE/nx729j/DSDT.aml Platforms/Lenovo/lapisPkg/AcpiTables/DSDT.aml
           ls -la Platforms/Lenovo/lapisPkg Platforms/Lenovo/lapisPkg/AcpiTables Platforms/Lenovo/lapisPkg/Drivers
 
-      - name: Compile ACPI tables (SSDT-USBH: PNP0D10 xHCI for Windows)
+      - name: "Compile ACPI tables (SSDT-USBH PNP0D10 xHCI for Windows)"
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq acpica-tools
