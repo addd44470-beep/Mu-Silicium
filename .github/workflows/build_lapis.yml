@@ -1,0 +1,56 @@
+name: Build UEFI for TB520FU (lapis)
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - 'tb520fu_lapis_mu_silicium_overlay.zip'
+      - '.github/workflows/build_lapis.yml'
+  workflow_dispatch:
+    inputs:
+      release_mode:
+        description: 'Build target (DEBUG or RELEASE)'
+        required: false
+        default: 'RELEASE'
+        type: choice
+        options:
+          - RELEASE
+          - DEBUG
+
+env:
+  CI_BUILD: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Extract TB520FU (lapis) overlay
+        run: |
+          python3 -c "import zipfile; z=zipfile.ZipFile('tb520fu_lapis_mu_silicium_overlay.zip'); [z.extract(n, '.') for n in z.namelist() if n.startswith(('Platforms/', 'Resources/'))]"
+          ls -la Platforms/Lenovo/lapisPkg Resources/Configs/lapis.toml Resources/DTBs/lapis.dtb
+
+      - name: Setup environment and build lapis UEFI
+        run: |
+          MODE="${{ github.event.inputs.release_mode || 'RELEASE' }}"
+          bash ./setup_env.sh -p apt
+          export CLANGPDB_AARCH64_PREFIX=aarch64-linux-gnu-
+          python3 ./build_uefi.py -d lapis -r "$MODE" -c
+
+      - name: Upload TB520FU UEFI image
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lapis-uefi-image
+          path: ./Mu-lapis*
+          compression-level: 9
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lapis-build-logs
+          path: Build/BUILDLOG_*.txt
+          if-no-files-found: ignore
