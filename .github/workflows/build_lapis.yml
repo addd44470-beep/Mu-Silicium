@@ -20,48 +20,55 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Extract TB520FU (lapis) overlay
+      - name: Extract TB520FU (lapis) overlay & init Silicium-ACPI
         run: |
           python3 -c "import zipfile; z=zipfile.ZipFile('tb520fu_lapis_mu_silicium_overlay.zip'); [z.extract(n, '.') for n in z.namelist() if n.startswith(('Platforms/', 'Resources/'))]"
-          ls -la Platforms/Lenovo/lapisPkg Resources/Configs/lapis.toml Resources/DTBs/lapis.dtb
+          git submodule update --init --depth 1 Silicium-ACPI
+          cp -v Silicium-ACPI/Common/SSDT.aml Platforms/Lenovo/lapisPkg/AcpiTables/
+          cp -v Silicium-ACPI/Silicon/Qualcomm/Kailua/{APIC,DBG2,FACP,GTDT,PPTT}.aml Platforms/Lenovo/lapisPkg/AcpiTables/
+          ls -la Platforms/Lenovo/lapisPkg Platforms/Lenovo/lapisPkg/AcpiTables
 
-      - name: Setup environment and build 3 TB520FU v4 variants
+      - name: Setup environment and build 3 TB520FU v5 ACPI variants
         run: |
           bash ./setup_env.sh -p apt
           export CLANGPDB_AARCH64_PREFIX=aarch64-linux-gnu-
           mkdir -p out_imgs
 
-          echo "=== [1/3] Build v4 DEBUG (No RscDxe + Patched Native ButtonsDxe) ==="
-          python3 ./build_uefi.py -d lapis -r DEBUG -c
-          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v4-debug.img
-
-          echo "=== [2/3] Build v4 RELEASE (No RscDxe + Patched Native ButtonsDxe) ==="
+          echo "=== [1/3] Build v5 RELEASE (nx729j SM8650-proven DSDT + Kailua ACPI) ==="
+          cp -v Silicium-ACPI/Platforms/ZTE/nx729j/DSDT.aml Platforms/Lenovo/lapisPkg/AcpiTables/DSDT.aml
           python3 ./build_uefi.py -d lapis -r RELEASE -c
-          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v4-release.img
+          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v5-acpi-nx729j-release.img
 
-          echo "=== [3/3] Build v4 DEBUG (Uncached FrameBuffer) ==="
-          sed -i 's/WRITE_THROUGH_XN/UNCACHED_UNBUFFERED_XN/' Platforms/Lenovo/lapisPkg/Library/MemoryMapLib/MemoryMapLib.c
+          echo "=== [2/3] Build v5 DEBUG (nx729j DSDT + Kailua ACPI) ==="
           python3 ./build_uefi.py -d lapis -r DEBUG -c
-          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v4-uncached-fb-debug.img
+          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v5-acpi-nx729j-debug.img
+
+          echo "=== [3/3] Build v5 RELEASE (Kailua QRD DSDT, best-effort) ==="
+          cp -v Silicium-ACPI/Silicon/Qualcomm/Kailua/DSDT_QRD.aml Platforms/Lenovo/lapisPkg/AcpiTables/DSDT.aml
+          if python3 ./build_uefi.py -d lapis -r RELEASE -c && [ -f ./Mu-lapis-0.img ]; then
+            cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v5-acpi-qrd-release.img
+          else
+            echo "::warning::Variant [3/3] QRD DSDT build failed, continuing with [1/3] and [2/3]"
+          fi
           ls -lh out_imgs/
 
-      - name: Publish v4 images to GitHub Release
+      - name: Publish v5 images to GitHub Release
         if: success()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view lapis-v4 >/dev/null 2>&1; then
-            gh release upload lapis-v4 out_imgs/Mu-lapis-v4*.img --clobber
+          if gh release view lapis-v5 >/dev/null 2>&1; then
+            gh release upload lapis-v5 out_imgs/Mu-lapis-v5*.img --clobber
           else
-            gh release create lapis-v4 out_imgs/Mu-lapis-v4*.img --title "TB520FU (lapis) UEFI v4" --notes "RscDxe removed + native patched ButtonsDxe Mu-Silicium builds for Lenovo TB520FU (lapis)"
+            gh release create lapis-v5 out_imgs/Mu-lapis-v5*.img --title "TB520FU (lapis) UEFI v5 ACPI" --notes "SM8650 Windows ACPI + RscDxe fix + patched native ButtonsDxe for Lenovo TB520FU (lapis)"
           fi
 
-      - name: Upload TB520FU v4 UEFI bundle
+      - name: Upload TB520FU v5 UEFI bundle
         if: success()
         uses: actions/upload-artifact@v7
         with:
-          name: lapis-uefi-v4-bundle
-          path: out_imgs/Mu-lapis-v4*.img
+          name: lapis-uefi-v5-bundle
+          path: out_imgs/Mu-lapis-v5*.img
           compression-level: 9
 
       - name: Upload build logs
