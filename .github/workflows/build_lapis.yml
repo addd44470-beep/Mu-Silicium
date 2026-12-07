@@ -7,15 +7,6 @@ on:
       - 'tb520fu_lapis_mu_silicium_overlay.zip'
       - '.github/workflows/build_lapis.yml'
   workflow_dispatch:
-    inputs:
-      release_mode:
-        description: 'Build target (DEBUG or RELEASE)'
-        required: false
-        default: 'RELEASE'
-        type: choice
-        options:
-          - RELEASE
-          - DEBUG
 
 env:
   CI_BUILD: true
@@ -32,25 +23,41 @@ jobs:
           python3 -c "import zipfile; z=zipfile.ZipFile('tb520fu_lapis_mu_silicium_overlay.zip'); [z.extract(n, '.') for n in z.namelist() if n.startswith(('Platforms/', 'Resources/'))]"
           ls -la Platforms/Lenovo/lapisPkg Resources/Configs/lapis.toml Resources/DTBs/lapis.dtb
 
-      - name: Setup environment and build lapis UEFI
+      - name: Setup environment and build 3 TB520FU v2 variants
         run: |
-          MODE="${{ github.event.inputs.release_mode || 'RELEASE' }}"
           bash ./setup_env.sh -p apt
           export CLANGPDB_AARCH64_PREFIX=aarch64-linux-gnu-
-          python3 ./build_uefi.py -d lapis -r "$MODE" -c
+          mkdir -p out_imgs
 
-      - name: Upload TB520FU UEFI image
+          echo "=== [1/3] Build v2 DEBUG (SimpleFb + 100ms/line delay) ==="
+          python3 ./build_uefi.py -d lapis -r DEBUG -c
+          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v2-debug-slow.img
+
+          echo "=== [2/3] Build v2 RELEASE (SimpleFb) ==="
+          python3 ./build_uefi.py -d lapis -r RELEASE -c
+          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v2-release.img
+
+          echo "=== [3/3] Build v2 DEBUG (Native DisplayDxe, best-effort) ==="
+          sed -i 's/USE_CUSTOM_DISPLAY_DRIVER      = 0/USE_CUSTOM_DISPLAY_DRIVER      = 1/' Platforms/Lenovo/lapisPkg/lapis.dsc
+          if python3 ./build_uefi.py -d lapis -r DEBUG -c && [ -f ./Mu-lapis-0.img ]; then
+            cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v2-custom-disp-debug.img
+          else
+            echo "::warning::Variant [3/3] custom DisplayDxe build failed, continuing with [1/3] and [2/3]"
+          fi
+          ls -lh out_imgs/
+
+      - name: Upload TB520FU v2 UEFI bundle
         if: success()
         uses: actions/upload-artifact@v7
         with:
-          name: lapis-uefi-image
-          path: ./Mu-lapis*
+          name: lapis-uefi-v2-bundle
+          path: out_imgs/Mu-lapis*.img
           compression-level: 9
 
-      - name: Upload build logs on failure
-        if: failure()
+      - name: Upload build logs
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: lapis-build-logs
-          path: Build/BUILDLOG_*.txt
+          path: Build/**/BUILDLOG_*.txt
           if-no-files-found: ignore
