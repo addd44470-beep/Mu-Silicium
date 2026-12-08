@@ -64,7 +64,7 @@ jobs:
           Write-Host "KMDF lib : $libWdf"
 
           New-Item -ItemType Directory -Force -Path out_touch | Out-Null
-          & $cl /nologo /c /kernel /Zi /W4 /WX /O2 /Oi /GL `
+          & $cl /nologo /c /kernel /Zi /W4 /WX /wd4324 /wd4201 /wd4214 /wd4115 /O2 /Oi /GL `
             /D "_ARM64_" /D "ARM64" /D "_WIN64" /D "NTDDI_VERSION=0x0A000010" /D "WINVER=0x0A00" /D "_WIN32_WINNT=0x0A00" `
             /D "KMDF_VERSION_MAJOR=1" /D "KMDF_VERSION_MINOR=33" /D "POOL_NX_OPTIN=1" `
             /I "$incKmCrt" /I "$incKm" /I "$incShared" /I "$incWdf" /I "$vcTools\include" `
