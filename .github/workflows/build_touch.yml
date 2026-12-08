@@ -1,0 +1,116 @@
+name: Build LapisTouch ARM64 Driver
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - 'lapis_touch_driver.zip'
+      - '.github/workflows/build_touch.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract LapisTouch source
+        shell: powershell
+        run: |
+          Expand-Archive -Path lapis_touch_driver.zip -DestinationPath touch_src -Force
+          Get-ChildItem touch_src
+
+      - name: Install WDK & SDK ARM64 NuGet packages
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force -Path wdk_pkgs | Out-Null
+          nuget install Microsoft.Windows.SDK.CPP -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+          nuget install Microsoft.Windows.SDK.CPP.arm64 -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+          nuget install Microsoft.Windows.WDK.ARM64 -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+          Get-ChildItem wdk_pkgs -Depth 2
+
+      - name: Locate MSVC ARM64 toolchain and build LapisTouch.sys
+        shell: powershell
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (-not $vsPath) { throw "MSVC ARM64 tools not found" }
+          $vcTools = (Get-ChildItem "$vsPath\VC\Tools\MSVC" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $cl = "$vcTools\bin\Hostx64\arm64\cl.exe"
+          $link = "$vcTools\bin\Hostx64\arm64\link.exe"
+          $dumpbin = "$vcTools\bin\Hostx64\arm64\dumpbin.exe"
+
+          $sdkPkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.SDK.CPP.10.*").FullName
+          $sdkArmPkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.SDK.CPP.arm64.*").FullName
+          $wdkPkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.WDK.ARM64.*").FullName
+
+          $incShared = (Get-ChildItem "$sdkPkg\c\Include\*\shared" | Select-Object -First 1).FullName
+          $incUm     = (Get-ChildItem "$sdkPkg\c\Include\*\um"     | Select-Object -First 1).FullName
+          $incKm     = (Get-ChildItem "$wdkPkg\c\Include\*\km"     | Select-Object -First 1).FullName
+          $incKmCrt  = (Get-ChildItem "$wdkPkg\c\Include\*\km\crt" | Select-Object -First 1).FullName
+          $incWdf    = (Get-ChildItem "$wdkPkg\c\Include\wdf\kmdf\*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+
+          $libKm     = (Get-ChildItem "$wdkPkg\c\Lib\*\km\arm64"  | Select-Object -First 1).FullName
+          $libWdf    = (Get-ChildItem "$wdkPkg\c\Lib\wdf\kmdf\arm64\*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $wdkBin    = (Get-ChildItem "$wdkPkg\c\bin\*\x86" | Select-Object -First 1).FullName
+          if (-not $wdkBin) { $wdkBin = (Get-ChildItem "$wdkPkg\c\bin\*\x64" | Select-Object -First 1).FullName }
+          $wdkBinX64 = (Get-ChildItem "$wdkPkg\c\bin\*\x64" | Select-Object -First 1).FullName
+
+          Write-Host "VC: $vcTools"
+          Write-Host "KMDFF inc: $incWdf"
+          Write-Host "KMDF lib : $libWdf"
+
+          New-Item -ItemType Directory -Force -Path out_touch | Out-Null
+          & $cl /nologo /c /kernel /Zi /W4 /WX /O2 /Oi /GL `
+            /D "_ARM64_" /D "ARM64" /D "_WIN64" /D "NTDDI_VERSION=0x0A000010" /D "WINVER=0x0A00" /D "_WIN32_WINNT=0x0A00" `
+            /D "KMDF_VERSION_MAJOR=1" /D "KMDF_VERSION_MINOR=33" /D "POOL_NX_OPTIN=1" `
+            /I "$incKmCrt" /I "$incKm" /I "$incShared" /I "$incWdf" /I "$vcTools\include" `
+            /Fo"out_touch\LapisTouch.obj" touch_src\LapisTouch.c
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & $link /nologo /DRIVER /SUBSYSTEM:NATIVE,10.00 /MACHINE:ARM64 /ENTRY:FxDriverEntry /LTCG `
+            /NODEFAULTLIB /INTEGRITYCHECK /OPT:REF /OPT:ICF `
+            /LIBPATH:"$libKm" /LIBPATH:"$libWdf" `
+            /OUT:"out_touch\LapisTouch.sys" out_touch\LapisTouch.obj `
+            ntoskrnl.lib hal.lib wmilib.lib WdfLdr.lib WdfDriverEntry.lib vhfkm.lib BufferOverflowFastFailK.lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & $dumpbin /headers out_touch\LapisTouch.sys | Select-String -Pattern "machine|subsystem"
+          Copy-Item touch_src\LapisTouch.inf out_touch\LapisTouch.inf -Force
+
+          # Generate .cat and test-sign .sys + .cat
+          $inf2cat = Get-ChildItem $wdkPkg -Recurse -Filter "inf2cat.exe" | Select-Object -First 1
+          $signtool = Get-ChildItem $wdkPkg -Recurse -Filter "signtool.exe" | Where-Object { $_.FullName -match "x64" } | Select-Object -First 1
+          if ($inf2cat) {
+            & $inf2cat.FullName /driver:out_touch /os:10_GE_ARM64
+          }
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=LapisTouchTest" -CertStoreLocation "Cert:\CurrentUser\My" -NotAfter (Get-Date).AddYears(5)
+          Export-Certificate -Cert $cert -FilePath out_touch\LapisTouchTest.cer | Out-Null
+          if ($signtool) {
+            & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint out_touch\LapisTouch.sys
+            if (Test-Path out_touch\LapisTouch.cat) {
+              & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint out_touch\LapisTouch.cat
+            }
+          }
+          Get-ChildItem out_touch
+
+      - name: Upload LapisTouch ARM64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lapis-touch-arm64
+          path: out_touch/*
+
+      - name: Publish to Release lapis-touch-v1
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view lapis-touch-v1 >/dev/null 2>&1; then
+            gh release upload lapis-touch-v1 out_touch/* --clobber
+          else
+            gh release create lapis-touch-v1 out_touch/* \
+              --title "TB520FU (lapis) LapisTouch ARM64 Driver v1" \
+              --notes "Windows 11 ARM64 KMDF + VHF multi-touch driver for Novatek NT36532 on GENI SE4 SPI (0x00A90000). Test-signed; requires bcdedit testsigning on + novatek_ts_fw.bin."
+          fi
