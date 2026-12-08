@@ -43,9 +43,9 @@ jobs:
           $link = "$vcTools\bin\Hostx64\arm64\link.exe"
           $dumpbin = "$vcTools\bin\Hostx64\arm64\dumpbin.exe"
 
-          $sdkPkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.SDK.CPP.10.*").FullName
-          $sdkArmPkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.SDK.CPP.arm64.*").FullName
-          $wdkPkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.WDK.ARM64.*").FullName
+          $sdkPkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.SDK.CPP.10.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $sdkArmPkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.SDK.CPP.arm64.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $wdkPkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.WDK.ARM64.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
 
           $incShared = (Get-ChildItem "$sdkPkg\c\Include\*\shared" | Select-Object -First 1).FullName
           $incUm     = (Get-ChildItem "$sdkPkg\c\Include\*\um"     | Select-Object -First 1).FullName
