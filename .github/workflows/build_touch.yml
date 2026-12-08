@@ -71,11 +71,26 @@ jobs:
             /Fo"out_touch\LapisTouch.obj" touch_src\LapisTouch.c
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+          $extraLibs = @()
+          $vcArmLib = "$vcTools\lib\arm64"
+          $wantSyms = @("_InterlockedCompareExchange", "__security_push_cookie")
+          $searchLibs = @(Get-ChildItem "$libKm\*.lib" -ErrorAction SilentlyContinue) + @(Get-ChildItem "$vcArmLib\*.lib" -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(libvcruntime|vcruntime|libcmt|msvcrt|arm64|BufferOverflow)' })
+          foreach ($sym in $wantSyms) {
+            foreach ($lib in $searchLibs) {
+              $hit = & $dumpbin /LINKERMEMBER:1 $lib.FullName 2>$null | Select-String -SimpleMatch $sym
+              if ($hit) {
+                Write-Host "Symbol $sym found in $($lib.FullName)"
+                if ($extraLibs -notcontains $lib.FullName) { $extraLibs += $lib.FullName }
+                break
+              }
+            }
+          }
+
           & $link /nologo /DRIVER /SUBSYSTEM:NATIVE,10.00 /MACHINE:ARM64 /ENTRY:FxDriverEntry /LTCG `
             /NODEFAULTLIB /INTEGRITYCHECK /OPT:REF /OPT:ICF `
             /LIBPATH:"$libKm" /LIBPATH:"$libWdf" `
             /OUT:"out_touch\LapisTouch.sys" out_touch\LapisTouch.obj `
-            ntoskrnl.lib hal.lib wmilib.lib WdfLdr.lib WdfDriverEntry.lib vhfkm.lib BufferOverflowFastFailK.lib
+            ntoskrnl.lib hal.lib wmilib.lib WdfLdr.lib WdfDriverEntry.lib vhfkm.lib BufferOverflowFastFailK.lib @extraLibs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           & $dumpbin /headers out_touch\LapisTouch.sys | Select-String -Pattern "machine|subsystem"
