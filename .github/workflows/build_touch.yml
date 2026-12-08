@@ -119,16 +119,14 @@ jobs:
           path: out_touch/*
 
       - name: Publish to Release lapis-touch-v1
-        shell: powershell
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $files = (Get-ChildItem out_touch\*).FullName
-          & gh release view lapis-touch-v1 2>$null | Out-Null
-          if ($LASTEXITCODE -eq 0) {
-            & gh release upload lapis-touch-v1 @files --clobber
-          } else {
-            & gh release create lapis-touch-v1 @files `
-              --title "TB520FU (lapis) LapisTouch ARM64 Driver v1" `
+          if gh release view lapis-touch-v1 >/dev/null 2>&1; then
+            gh release upload lapis-touch-v1 out_touch/* --clobber
+          else
+            gh release create lapis-touch-v1 out_touch/* \
+              --title "TB520FU (lapis) LapisTouch ARM64 Driver v1" \
               --notes "Windows 11 ARM64 KMDF + VHF multi-touch driver for Novatek NT36532 on GENI SE4 SPI (0x00A90000). Test-signed; requires bcdedit testsigning on + novatek_ts_fw.bin."
-          }
+          fi
