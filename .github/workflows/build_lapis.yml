@@ -35,45 +35,42 @@ jobs:
           cp -v Silicium-ACPI/Platforms/ZTE/nx729j/DSDT.aml Platforms/Lenovo/lapisPkg/AcpiTables/DSDT.aml
           ls -la Platforms/Lenovo/lapisPkg Platforms/Lenovo/lapisPkg/AcpiTables Platforms/Lenovo/lapisPkg/Drivers
 
-      - name: "Compile ACPI tables (SSDT-USBH PNP0D10 xHCI for Windows)"
+      - name: "Compile ACPI tables (SSDT-USBH PNP0D10 xHCI + SSDT-PCIE PNP0A08 host bridge)"
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq acpica-tools
           cd Platforms/Lenovo/lapisPkg/AcpiTables
           iasl -ve -p SSDT-USBH SSDT-USBH.asl
-          ls -l SSDT-USBH.aml
+          iasl -ve -p SSDT-PCIE SSDT-PCIE.asl
+          ls -l SSDT-USBH.aml SSDT-PCIE.aml
           head -c 4 SSDT-USBH.aml; echo
+          head -c 4 SSDT-PCIE.aml; echo
           test "$(head -c 4 SSDT-USBH.aml)" = "SSDT"
+          test "$(head -c 4 SSDT-PCIE.aml)" = "SSDT"
 
       - name: Setup environment
         run: |
           bash ./setup_env.sh -p apt
           export CLANGPDB_AARCH64_PREFIX=aarch64-linux-gnu-
 
-      - name: "Variant v8 (native): lapis UsbConfigDxe/UsbMsdDxe/SPMI + VBUS + xHCI ACPI"
+      - name: "Variant v9a (bus1 root): giulia USB stack + LapisPcieDxe + PCI0 _BBN=1"
         run: |
           export CLANGPDB_AARCH64_PREFIX=aarch64-linux-gnu-
           mkdir -p out_imgs
-          python3 Platforms/Lenovo/lapisPkg/Tools/switch_usb_drivers.py native
-          for tgt in RELEASE DEBUG; do
-            python3 ./build_uefi.py -d lapis -r $tgt -c
-            python3 Platforms/Lenovo/lapisPkg/Tools/verify_uefi_image.py ./Mu-lapis-0.img
-            if [ "$tgt" = "RELEASE" ]; then
-              cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v8-usbhost-release.img
-            else
-              cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v8-usbhost-debug.img
-            fi
-          done
-
-      - name: "Variant v8b (fallback giulia USB stack): giulia USB + VBUS + xHCI ACPI"
-        continue-on-error: true
-        run: |
-          export CLANGPDB_AARCH64_PREFIX=aarch64-linux-gnu-
           python3 Platforms/Lenovo/lapisPkg/Tools/switch_usb_drivers.py giulia
+          python3 Platforms/Lenovo/lapisPkg/Tools/switch_pcie_variant.py a
           python3 ./build_uefi.py -d lapis -r RELEASE -c
           python3 Platforms/Lenovo/lapisPkg/Tools/verify_uefi_image.py ./Mu-lapis-0.img
-          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v8b-giuliausb-release.img
-          python3 Platforms/Lenovo/lapisPkg/Tools/switch_usb_drivers.py native
+          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v9a-bus1-release.img
+
+      - name: "Variant v9b (root port visible): giulia USB + LapisPcieDxe + PCI0 _BBN=0"
+        run: |
+          export CLANGPDB_AARCH64_PREFIX=aarch64-linux-gnu-
+          python3 Platforms/Lenovo/lapisPkg/Tools/switch_pcie_variant.py b
+          python3 ./build_uefi.py -d lapis -r RELEASE -c
+          python3 Platforms/Lenovo/lapisPkg/Tools/verify_uefi_image.py ./Mu-lapis-0.img
+          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v9b-rootport-release.img
+          python3 Platforms/Lenovo/lapisPkg/Tools/switch_pcie_variant.py a
 
       - name: Publish images to GitHub Release
         if: success()
@@ -81,19 +78,19 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ls -lh out_imgs/
-          if gh release view lapis-v8 >/dev/null 2>&1; then
-            gh release upload lapis-v8 out_imgs/*.img --clobber
+          if gh release view lapis-v9 >/dev/null 2>&1; then
+            gh release upload lapis-v9 out_imgs/*.img --clobber
           else
-            gh release create lapis-v8 out_imgs/*.img \
-              --title "TB520FU (lapis) UEFI v8 - USB 5V VBUS + host / keyboard-mouse" \
-              --notes "v8: Native TB520FU UsbConfigDxe/UsbMsdDxe/SPMI + LapisUsbHostDxe 5V VBUS enable (UsbPwrCtrl SetVbusEn + QcomUsbConfig StartController HOST + cable-swap prompt) + SSDT-USBH (PNP0D10)."
+            gh release create lapis-v9 out_imgs/*.img \
+              --title "TB520FU (lapis) UEFI v9 - PCIe0/WCN7850 link training (LapisPcieDxe)" \
+              --notes "v9: giulia USB (v8b baseline) + new LapisPcieDxe trains PCIe0 Gen1 x2 to the WCN7850 (17CB:1107) in UEFI (PMK8550 32kHz, AOP wlan_pdc, RPMh rails, CRM/CESTA, DT PHY sequence from lapis.dtb), installs MCFG dynamically only on link-up, leaves rails/link powered for Windows. SSDT-PCIE adds _SB.PCI0. Log: ESP \\LAPIS\\pcielog.txt. v9a = variant A (root bus 1, endpoint 01:00.0 on root bus). v9b = variant B (root port 00:00.0 visible, endpoint below it). Test with fastboot boot only, never flash. Rollback: v8b release image."
           fi
 
       - name: Upload bundle
         if: success()
         uses: actions/upload-artifact@v7
         with:
-          name: lapis-uefi-v8-bundle
+          name: lapis-uefi-v9-bundle
           path: out_imgs/*.img
           compression-level: 9
 
