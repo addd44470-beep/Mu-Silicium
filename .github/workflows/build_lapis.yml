@@ -1,0 +1,189 @@
+﻿name: Build UEFI for TB520FU (lapis)
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - 'tb520fu_lapis_mu_silicium_overlay.zip'
+      - '.github/workflows/build_lapis.yml'
+  workflow_dispatch:
+
+env:
+  CI_BUILD: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Extract TB520FU (lapis) overlay & init Silicium-ACPI
+        run: |
+          python3 - <<'PY'
+          import zipfile
+          z = zipfile.ZipFile('tb520fu_lapis_mu_silicium_overlay.zip')
+          for n in z.namelist():
+              if n.startswith(('Platforms/', 'Resources/')):
+                  z.extract(n, '.')
+          PY
+          git submodule update --init --depth 1 Silicium-ACPI
+          cp -v Silicium-ACPI/Common/SSDT.aml Platforms/Lenovo/lapisPkg/AcpiTables/
+          cp -v Silicium-ACPI/Silicon/Qualcomm/Kailua/{APIC,DBG2,FACP,GTDT,PPTT}.aml Platforms/Lenovo/lapisPkg/AcpiTables/
+          cp -v Silicium-ACPI/Platforms/ZTE/nx729j/DSDT.aml Platforms/Lenovo/lapisPkg/AcpiTables/DSDT.aml
+          ls -la Platforms/Lenovo/lapisPkg Platforms/Lenovo/lapisPkg/AcpiTables Platforms/Lenovo/lapisPkg/Drivers
+
+      - name: "Compile ACPI tables (SSDT-USBH PNP0D10 xHCI + SSDT-PCIE PNP0A08 host bridge)"
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq acpica-tools
+          cd Platforms/Lenovo/lapisPkg/AcpiTables
+          iasl -ve -p SSDT-USBH SSDT-USBH.asl
+          iasl -ve -p SSDT-PCIE SSDT-PCIE.asl
+          ls -l SSDT-USBH.aml SSDT-PCIE.aml
+          head -c 4 SSDT-USBH.aml; echo
+          head -c 4 SSDT-PCIE.aml; echo
+          test "$(head -c 4 SSDT-USBH.aml)" = "SSDT"
+          test "$(head -c 4 SSDT-PCIE.aml)" = "SSDT"
+
+      - name: Setup environment
+        run: |
+          bash ./setup_env.sh -p apt
+          export CLANGPDB_AARCH64_PREFIX=aarch64-linux-gnu-
+
+      - name: Snapshot pristine tree
+        run: cp -r Platforms /tmp/pristine_platforms
+
+      - name: "Build helper"
+        run: |
+          mkdir -p out_imgs
+          cat > /tmp/strip.py <<'PY'
+          import sys, pathlib
+          pkg = pathlib.Path('Platforms/Lenovo/lapisPkg')
+          def comment(path, needle):
+              p = pkg / path
+              out = []
+              n = 0
+              for line in p.read_text(encoding='utf-8').splitlines():
+                  if needle in line and not line.lstrip().startswith('#'):
+                      line = '# [v10 removed] ' + line
+                      n += 1
+                  out.append(line)
+              p.write_text('\n'.join(out) + '\n', encoding='utf-8', newline='\n')
+              print(path, needle, 'commented', n)
+          def uncomment(path, needle):
+              p = pkg / path
+              out = []
+              n = 0
+              for line in p.read_text(encoding='utf-8').splitlines():
+                  if needle in line and line.lstrip().startswith('#'):
+                      line = line.replace('# ASL|', 'ASL|', 1)
+                      # drop trailing text after the file name: INF has
+                      # no inline comments, it would break the file lookup
+                      cut = line.index(needle) + len(needle)
+                      line = line[:cut]
+                      n += 1
+                  out.append(line)
+              p.write_text('\n'.join(out) + '\n', encoding='utf-8', newline='\n')
+              print(path, needle, 'uncommented', n)
+          for item in sys.argv[1:]:
+              if item == 'usbdxe':
+                  for f in ('lapis.dsc', 'Include/APRIORI.inc', 'Include/DXE.inc'):
+                      comment(f, 'LapisUsbHostDxe.inf')
+              elif item == 'usbssdt':
+                  comment('AcpiTables/AcpiTables.inf', 'SSDT-USBH.aml')
+              elif item == 'pciedxe':
+                  for f in ('lapis.dsc', 'Include/APRIORI.inc', 'Include/DXE.inc'):
+                      comment(f, 'LapisPcieDxe.inf')
+              elif item == 'pcieon':
+                  uncomment('AcpiTables/AcpiTables.inf', 'SSDT-PCIE.aml')
+          PY
+
+      - name: "v11 g1: no USB host, LAPIS_STAGE=1 (sleep clock + initial GPIO only)"
+        run: |
+          export CLANGPDB_AARCH64_PREFIX=aarch64-linux-gnu-
+          rm -rf Platforms && cp -r /tmp/pristine_platforms Platforms
+          python3 /tmp/strip.py usbdxe usbssdt
+          python3 Platforms/Lenovo/lapisPkg/Tools/switch_usb_drivers.py giulia
+          sed -i "s/^#define LAPIS_STAGE .*/#define LAPIS_STAGE  1/" Platforms/Lenovo/lapisPkg/Drivers/LapisPcieDxe/LapisPcieDxe.c
+          grep -n "define LAPIS_STAGE" Platforms/Lenovo/lapisPkg/Drivers/LapisPcieDxe/LapisPcieDxe.c
+          python3 ./build_uefi.py -d lapis -r RELEASE -c
+          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v11-g1-release.img
+
+      - name: "v11 g2: no USB host, LAPIS_STAGE=2 (+ WCN rails, INTR_CFG, BT/WLAN_EN)"
+        run: |
+          export CLANGPDB_AARCH64_PREFIX=aarch64-linux-gnu-
+          rm -rf Platforms && cp -r /tmp/pristine_platforms Platforms
+          python3 /tmp/strip.py usbdxe usbssdt
+          python3 Platforms/Lenovo/lapisPkg/Tools/switch_usb_drivers.py giulia
+          sed -i "s/^#define LAPIS_STAGE .*/#define LAPIS_STAGE  2/" Platforms/Lenovo/lapisPkg/Drivers/LapisPcieDxe/LapisPcieDxe.c
+          grep -n "define LAPIS_STAGE" Platforms/Lenovo/lapisPkg/Drivers/LapisPcieDxe/LapisPcieDxe.c
+          python3 ./build_uefi.py -d lapis -r RELEASE -c
+          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v11-g2-release.img
+
+      - name: "v11 g3: no USB host, LAPIS_STAGE=3 (+ PHY rails, GCC, PARF/PHY, PERST, LTSSM, EP readback)"
+        run: |
+          export CLANGPDB_AARCH64_PREFIX=aarch64-linux-gnu-
+          rm -rf Platforms && cp -r /tmp/pristine_platforms Platforms
+          python3 /tmp/strip.py usbdxe usbssdt
+          python3 Platforms/Lenovo/lapisPkg/Tools/switch_usb_drivers.py giulia
+          sed -i "s/^#define LAPIS_STAGE .*/#define LAPIS_STAGE  3/" Platforms/Lenovo/lapisPkg/Drivers/LapisPcieDxe/LapisPcieDxe.c
+          grep -n "define LAPIS_STAGE" Platforms/Lenovo/lapisPkg/Drivers/LapisPcieDxe/LapisPcieDxe.c
+          python3 ./build_uefi.py -d lapis -r RELEASE -c
+          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v11-g3-release.img
+
+      - name: "v11 g4: no USB host, LAPIS_STAGE=4 (+ CRM/CESTA, AOP QMP wlan_pdc)"
+        run: |
+          export CLANGPDB_AARCH64_PREFIX=aarch64-linux-gnu-
+          rm -rf Platforms && cp -r /tmp/pristine_platforms Platforms
+          python3 /tmp/strip.py usbdxe usbssdt
+          python3 Platforms/Lenovo/lapisPkg/Tools/switch_usb_drivers.py giulia
+          sed -i "s/^#define LAPIS_STAGE .*/#define LAPIS_STAGE  4/" Platforms/Lenovo/lapisPkg/Drivers/LapisPcieDxe/LapisPcieDxe.c
+          grep -n "define LAPIS_STAGE" Platforms/Lenovo/lapisPkg/Drivers/LapisPcieDxe/LapisPcieDxe.c
+          python3 ./build_uefi.py -d lapis -r RELEASE -c
+          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v11-g4-release.img
+
+      - name: "v11 g5: no USB host, LAPIS_STAGE=5 (+ RC mask, SID, SMMU, MCFG, SSDT-PCIE variant a)"
+        run: |
+          export CLANGPDB_AARCH64_PREFIX=aarch64-linux-gnu-
+          rm -rf Platforms && cp -r /tmp/pristine_platforms Platforms
+          python3 /tmp/strip.py usbdxe usbssdt pcieon
+          python3 Platforms/Lenovo/lapisPkg/Tools/switch_usb_drivers.py giulia
+          python3 Platforms/Lenovo/lapisPkg/Tools/switch_pcie_variant.py a
+          (cd Platforms/Lenovo/lapisPkg/AcpiTables && iasl -ve -p SSDT-PCIE SSDT-PCIE.asl && test "$(head -c 4 SSDT-PCIE.aml)" = "SSDT")
+          sed -i "s/^#define LAPIS_STAGE .*/#define LAPIS_STAGE  5/" Platforms/Lenovo/lapisPkg/Drivers/LapisPcieDxe/LapisPcieDxe.c
+          grep -n "define LAPIS_STAGE" Platforms/Lenovo/lapisPkg/Drivers/LapisPcieDxe/LapisPcieDxe.c
+          grep -n "SSDT-PCIE" Platforms/Lenovo/lapisPkg/AcpiTables/AcpiTables.inf
+          python3 ./build_uefi.py -d lapis -r RELEASE -c
+          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v11-g5-release.img
+
+      - name: Publish images to GitHub Release
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ls -lh out_imgs/
+          if gh release view lapis-v11 >/dev/null 2>&1; then
+            gh release upload lapis-v11 out_imgs/*.img --clobber
+          else
+            gh release create lapis-v11 out_imgs/*.img \
+              --title "TB520FU (lapis) UEFI v11 - staged PCIe bring-up on no-USB-host baseline (g1-g5)" \
+              --notes "Built on the proven v10a no-USB-host baseline (LapisUsbHostDxe + SSDT-USBH removed, giulia USB/SPMI). LAPIS_STAGE in LapisPcieDxe: g1 sleep clock+GPIO, g2 WCN rails+INTR_CFG+EN, g3 GCC/PARF/PHY/LTSSM+EP readback, g4 CRM/CESTA+QMP, g5 RC mask+SID+SMMU+MCFG+SSDT-PCIE (variant a, bus1). Test in order g1->g5 with fastboot boot only, Internal Storage; stop and bisect inside the first group that fails to reach Windows. Known good fallback: v10a / v6."
+          fi
+      - name: Upload bundle
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lapis-uefi-v11-bundle
+          path: out_imgs/*.img
+          compression-level: 9
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lapis-build-logs
+          path: Build/**/BUILDLOG_*.txt
+          if-no-files-found: ignore
