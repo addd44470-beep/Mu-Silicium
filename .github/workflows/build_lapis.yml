@@ -41,7 +41,7 @@ jobs:
           sudo apt-get install -y -qq acpica-tools
           cd Platforms/Lenovo/lapisPkg/AcpiTables
           iasl -ve -p SSDT-USBH SSDT-USBH.asl
-          iasl -f -p SSDT-PCIE SSDT-PCIE.asl
+          iasl -ve -p SSDT-PCIE SSDT-PCIE.asl
           ls -l SSDT-USBH.aml SSDT-PCIE.aml
           head -c 4 SSDT-USBH.aml; echo
           head -c 4 SSDT-PCIE.aml; echo
@@ -99,69 +99,21 @@ jobs:
                       comment(f, 'LapisPcieDxe.inf')
               elif item == 'pcieon':
                   uncomment('AcpiTables/AcpiTables.inf', 'SSDT-PCIE.aml')
-              elif item == 'mcfgon':
-                  uncomment('AcpiTables/AcpiTables.inf', 'MCFG.aml')
           PY
 
-      - name: "v15 g1: no USB host, LAPIS_STAGE=1 (sleep clock + initial GPIO only)"
+      - name: "v16 g5: no USB host, LAPIS_STAGE=5 (+ RC mask, SID, SMMU, MCFG, SSDT-PCIE variant b, dynamic MCFG only)"
         run: |
           export CLANGPDB_AARCH64_PREFIX=aarch64-linux-gnu-
           rm -rf Platforms && cp -r /tmp/pristine_platforms Platforms
-          python3 /tmp/strip.py usbdxe usbssdt
-          python3 Platforms/Lenovo/lapisPkg/Tools/switch_usb_drivers.py giulia
-          sed -i "s/^#define LAPIS_STAGE .*/#define LAPIS_STAGE  1/" Platforms/Lenovo/lapisPkg/Drivers/LapisPcieDxe/LapisPcieDxe.c
-          grep -n "define LAPIS_STAGE" Platforms/Lenovo/lapisPkg/Drivers/LapisPcieDxe/LapisPcieDxe.c
-          python3 ./build_uefi.py -d lapis -r RELEASE -c
-          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v15-g1-release.img
-
-      - name: "v15 g2: no USB host, LAPIS_STAGE=2 (+ WCN rails, INTR_CFG, BT/WLAN_EN)"
-        run: |
-          export CLANGPDB_AARCH64_PREFIX=aarch64-linux-gnu-
-          rm -rf Platforms && cp -r /tmp/pristine_platforms Platforms
-          python3 /tmp/strip.py usbdxe usbssdt
-          python3 Platforms/Lenovo/lapisPkg/Tools/switch_usb_drivers.py giulia
-          sed -i "s/^#define LAPIS_STAGE .*/#define LAPIS_STAGE  2/" Platforms/Lenovo/lapisPkg/Drivers/LapisPcieDxe/LapisPcieDxe.c
-          grep -n "define LAPIS_STAGE" Platforms/Lenovo/lapisPkg/Drivers/LapisPcieDxe/LapisPcieDxe.c
-          python3 ./build_uefi.py -d lapis -r RELEASE -c
-          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v15-g2-release.img
-
-      - name: "v15 g3: no USB host, LAPIS_STAGE=3 (+ PHY rails, GCC, PARF/PHY, PERST, LTSSM, EP readback)"
-        run: |
-          export CLANGPDB_AARCH64_PREFIX=aarch64-linux-gnu-
-          rm -rf Platforms && cp -r /tmp/pristine_platforms Platforms
-          python3 /tmp/strip.py usbdxe usbssdt
-          python3 Platforms/Lenovo/lapisPkg/Tools/switch_usb_drivers.py giulia
-          sed -i "s/^#define LAPIS_STAGE .*/#define LAPIS_STAGE  3/" Platforms/Lenovo/lapisPkg/Drivers/LapisPcieDxe/LapisPcieDxe.c
-          grep -n "define LAPIS_STAGE" Platforms/Lenovo/lapisPkg/Drivers/LapisPcieDxe/LapisPcieDxe.c
-          python3 ./build_uefi.py -d lapis -r RELEASE -c
-          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v15-g3-release.img
-
-      - name: "v15 g4: no USB host, LAPIS_STAGE=4 (+ CRM/CESTA, AOP QMP wlan_pdc)"
-        run: |
-          export CLANGPDB_AARCH64_PREFIX=aarch64-linux-gnu-
-          rm -rf Platforms && cp -r /tmp/pristine_platforms Platforms
-          python3 /tmp/strip.py usbdxe usbssdt
-          python3 Platforms/Lenovo/lapisPkg/Tools/switch_usb_drivers.py giulia
-          sed -i "s/^#define LAPIS_STAGE .*/#define LAPIS_STAGE  4/" Platforms/Lenovo/lapisPkg/Drivers/LapisPcieDxe/LapisPcieDxe.c
-          grep -n "define LAPIS_STAGE" Platforms/Lenovo/lapisPkg/Drivers/LapisPcieDxe/LapisPcieDxe.c
-          python3 ./build_uefi.py -d lapis -r RELEASE -c
-          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v15-g4-release.img
-
-      - name: "v15 g5: no USB host, LAPIS_STAGE=5 (+ RC mask, SID, SMMU, MCFG, SSDT-PCIE variant b + static MCFG)"
-        run: |
-          export CLANGPDB_AARCH64_PREFIX=aarch64-linux-gnu-
-          rm -rf Platforms && cp -r /tmp/pristine_platforms Platforms
-          python3 /tmp/strip.py usbdxe usbssdt pcieon mcfgon
+          python3 /tmp/strip.py usbdxe usbssdt pcieon
           python3 Platforms/Lenovo/lapisPkg/Tools/switch_usb_drivers.py giulia
           python3 Platforms/Lenovo/lapisPkg/Tools/switch_pcie_variant.py b
-          (cd Platforms/Lenovo/lapisPkg/AcpiTables && iasl -f -p SSDT-PCIE SSDT-PCIE.asl && test "$(head -c 4 SSDT-PCIE.aml)" = "SSDT")
+          (cd Platforms/Lenovo/lapisPkg/AcpiTables && iasl -ve -p SSDT-PCIE SSDT-PCIE.asl && test "$(head -c 4 SSDT-PCIE.aml)" = "SSDT")
           sed -i "s/^#define LAPIS_STAGE .*/#define LAPIS_STAGE  5/" Platforms/Lenovo/lapisPkg/Drivers/LapisPcieDxe/LapisPcieDxe.c
           grep -n "define LAPIS_STAGE" Platforms/Lenovo/lapisPkg/Drivers/LapisPcieDxe/LapisPcieDxe.c
           grep -n "SSDT-PCIE" Platforms/Lenovo/lapisPkg/AcpiTables/AcpiTables.inf
           python3 ./build_uefi.py -d lapis -r RELEASE -c
-          grep -n "MCFG.aml" Platforms/Lenovo/lapisPkg/AcpiTables/AcpiTables.inf
-          ls -l Platforms/Lenovo/lapisPkg/AcpiTables/MCFG.aml
-          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v15-g5-release.img
+          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v16-g5-release.img
 
       - name: Publish images to GitHub Release
         if: success()
@@ -169,18 +121,18 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ls -lh out_imgs/
-          if gh release view lapis-v15 >/dev/null 2>&1; then
-            gh release upload lapis-v15 out_imgs/*.img --clobber
+          if gh release view lapis-v16 >/dev/null 2>&1; then
+            gh release upload lapis-v16 out_imgs/*.img --clobber
           else
-            gh release create lapis-v15 out_imgs/*.img \
-              --title "TB520FU (lapis) UEFI v15 - staged PCIe bring-up on no-USB-host baseline (g1-g5)" \
-              --notes "Built on the proven v10a no-USB-host baseline (LapisUsbHostDxe + SSDT-USBH removed, giulia USB/SPMI). LAPIS_STAGE in LapisPcieDxe: g1 sleep clock+GPIO, g2 WCN rails+INTR_CFG+EN, g3 GCC/PARF/PHY/LTSSM+EP readback, g4 CRM/CESTA+QMP, g5 RC mask+SID+SMMU+MCFG+SSDT-PCIE (variant b, root port visible; static MCFG table in FV plus dynamic install). Test in order g1->g5 with fastboot boot only, Internal Storage; stop and bisect inside the first group that fails to reach Windows. Known good fallback: v10a / v6."
+            gh release create lapis-v16 out_imgs/*.img \
+              --title "TB520FU (lapis) UEFI v16 - PCIe/ACPI enumeration fixes (g5, LAPIS_STAGE=5)" \
+              --notes "v16 PCIe/ACPI fixes on the no-USB-host baseline (LapisUsbHostDxe + SSDT-USBH removed, giulia USB/SPMI): valid 60-byte MCFG (dynamic InstallMcfg only, no static MCFG table in FV, so XSDT has only one MCFG), SSDT-PCIE variant b (_BBN=0, WordBusNumber 0x0000..0x0001 len 0x0002), corrected _OSC (PCI Host Bridge UUID, in-place Arg3 buffer), _CRS WordBusNumber+DWordMemory, _PRT GSIV 181-184, LAPIS_STAGE=5 (RC mask, SID, SMMU, MCFG, SSDT-PCIE). Test with fastboot boot only, Internal Storage. Known good fallback: v10a / v6."
           fi
       - name: Upload bundle
         if: success()
         uses: actions/upload-artifact@v7
         with:
-          name: lapis-uefi-v15-bundle
+          name: lapis-uefi-v16-bundle
           path: out_imgs/*.img
           compression-level: 9
 
