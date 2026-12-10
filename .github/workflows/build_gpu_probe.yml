@@ -1,0 +1,149 @@
+name: Build LapisGpuProbe ARM64 Driver
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - 'lapis_gpu_probe.zip'
+      - '.github/workflows/build_gpu_probe.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract LapisGpuProbe source
+        shell: powershell
+        run: |
+          Expand-Archive -Path lapis_gpu_probe.zip -DestinationPath gpu_src -Force
+          Get-ChildItem gpu_src
+
+      - name: Install WDK & SDK ARM64 NuGet packages
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force -Path wdk_pkgs | Out-Null
+          nuget install Microsoft.Windows.SDK.CPP -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+          nuget install Microsoft.Windows.SDK.CPP.arm64 -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+          nuget install Microsoft.Windows.WDK.ARM64 -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+          Get-ChildItem wdk_pkgs -Depth 2
+
+      - name: Locate MSVC ARM64 toolchain and build LapisGpuProbe.sys + lapis_gpu_probe.exe
+        shell: powershell
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (-not $vsPath) { throw "MSVC ARM64 tools not found" }
+          $vcTools = (Get-ChildItem "$vsPath\VC\Tools\MSVC" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $cl = "$vcTools\bin\Hostx64\arm64\cl.exe"
+          $armasm64 = "$vcTools\bin\Hostx64\arm64\armasm64.exe"
+          $link = "$vcTools\bin\Hostx64\arm64\link.exe"
+          $dumpbin = "$vcTools\bin\Hostx64\arm64\dumpbin.exe"
+          if (-not (Test-Path $armasm64)) { throw "armasm64.exe not found at $armasm64" }
+
+          $sdkPkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.SDK.CPP.10.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $sdkArmPkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.SDK.CPP.arm64.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $wdkPkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.WDK.ARM64.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+
+          $incShared = (Get-ChildItem "$sdkPkg\c\Include\*\shared" | Select-Object -First 1).FullName
+          $incUm     = (Get-ChildItem "$sdkPkg\c\Include\*\um"     | Select-Object -First 1).FullName
+          $incKm     = (Get-ChildItem "$wdkPkg\c\Include\*\km"     | Select-Object -First 1).FullName
+          $incKmCrt  = (Get-ChildItem "$wdkPkg\c\Include\*\km\crt" | Select-Object -First 1).FullName
+          $incUcrt   = (Get-ChildItem "$sdkPkg\c\Include\*\ucrt" | Select-Object -First 1).FullName
+
+          $libKm     = (Get-ChildItem "$wdkPkg\c\Lib\*\km\arm64"  | Select-Object -First 1).FullName
+          $libUm     = (Get-ChildItem "$sdkArmPkg\c\Lib\*\um\arm64"  | Select-Object -First 1).FullName
+          if (-not $libUm) { $libUm = (Get-ChildItem "$sdkPkg\c\Lib\*\um\arm64" | Select-Object -First 1).FullName }
+          $libUcrt   = (Get-ChildItem "$sdkArmPkg\c\Lib\*\ucrt\arm64" | Select-Object -First 1).FullName
+          if (-not $libUcrt) { $libUcrt = (Get-ChildItem "$sdkPkg\c\Lib\*\ucrt\arm64" | Select-Object -First 1).FullName }
+          $wdkBin    = (Get-ChildItem "$wdkPkg\c\bin\*\x86" | Select-Object -First 1).FullName
+          if (-not $wdkBin) { $wdkBin = (Get-ChildItem "$wdkPkg\c\bin\*\x64" | Select-Object -First 1).FullName }
+          $wdkBinX64 = (Get-ChildItem "$wdkPkg\c\bin\*\x64" | Select-Object -First 1).FullName
+
+          Write-Host "VC: $vcTools"
+          Write-Host "armasm64: $armasm64"
+          Write-Host "KM lib : $libKm"
+          Write-Host "UM lib : $libUm"
+
+          New-Item -ItemType Directory -Force -Path out_gpu | Out-Null
+
+          # --- kernel driver: LapisGpuProbe.c (legacy WDM, /kernel /W4 /WX) ---
+          & $cl /nologo /c /kernel /Zi /W4 /WX /wd4324 /wd4201 /wd4214 /wd4115 /O2 /Oi /GL `
+            /D "_ARM64_" /D "ARM64" /D "_WIN64" /D "NTDDI_VERSION=0x0A000010" /D "WINVER=0x0A00" /D "_WIN32_WINNT=0x0A00" `
+            /D "POOL_NX_OPTIN=1" `
+            /I "$incKmCrt" /I "$incKm" /I "$incShared" /I "$vcTools\include" `
+            /Fo"out_gpu\LapisGpuProbe.obj" gpu_src\LapisGpuProbe.c
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # --- SMC stub: armasm64.exe (MSVC ARM64 assembler) ---
+          & $armasm64 -o "out_gpu\lapis_smc_arm64.obj" "gpu_src\lapis_smc_arm64.asm"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $extraLibs = @()
+          $vcArmLib = "$vcTools\lib\arm64"
+          $wantSyms = @("_InterlockedCompareExchange", "__security_push_cookie")
+          $searchLibs = @(Get-ChildItem "$libKm\*.lib" -ErrorAction SilentlyContinue) + @(Get-ChildItem "$vcArmLib\*.lib" -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(libvcruntime|vcruntime|libcmt|msvcrt|arm64|BufferOverflow)' })
+          foreach ($sym in $wantSyms) {
+            foreach ($lib in $searchLibs) {
+              $hit = & $dumpbin /LINKERMEMBER:1 $lib.FullName 2>$null | Select-String -SimpleMatch $sym
+              if ($hit) {
+                Write-Host "Symbol $sym found in $($lib.FullName)"
+                if ($extraLibs -notcontains $lib.FullName) { $extraLibs += $lib.FullName }
+                break
+              }
+            }
+          }
+
+          & $link /nologo /DRIVER /SUBSYSTEM:NATIVE,10.00 /MACHINE:ARM64 /ENTRY:GsDriverEntry /LTCG `
+            /NODEFAULTLIB /INTEGRITYCHECK /OPT:REF /OPT:ICF `
+            /LIBPATH:"$libKm" `
+            /OUT:"out_gpu\LapisGpuProbe.sys" out_gpu\LapisGpuProbe.obj out_gpu\lapis_smc_arm64.obj `
+            ntoskrnl.lib hal.lib wmilib.lib BufferOverflowFastFailK.lib @extraLibs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # --- user-mode CLI: lapis_gpu_probe.exe (/MT, static CRT) ---
+          & $cl /nologo /c /Zi /W4 /WX /O2 /MT `
+            /D "_ARM64_" /D "ARM64" /D "_WIN64" /D "NTDDI_VERSION=0x0A000010" /D "WINVER=0x0A00" /D "_WIN32_WINNT=0x0A00" `
+            /I "$incUcrt" /I "$incUm" /I "$incShared" /I "$vcTools\include" `
+            /Fo"out_gpu\lapis_gpu_probe_cli.obj" gpu_src\lapis_gpu_probe_cli.c
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & $link /nologo /SUBSYSTEM:CONSOLE /MACHINE:ARM64 `
+            /LIBPATH:"$libUm" /LIBPATH:"$libUcrt" /LIBPATH:"$vcArmLib" `
+            /OUT:"out_gpu\lapis_gpu_probe.exe" out_gpu\lapis_gpu_probe_cli.obj kernel32.lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & $dumpbin /headers out_gpu\LapisGpuProbe.sys | Select-String -Pattern "machine|subsystem"
+          & $dumpbin /headers out_gpu\lapis_gpu_probe.exe | Select-String -Pattern "machine|subsystem"
+
+          # Self-sign .sys (CN=LapisGpuProbeTest, 2020-01-01..2035-01-01) + export .cer
+          $signtool = Get-ChildItem $wdkPkg -Recurse -Filter "signtool.exe" | Where-Object { $_.FullName -match "x64" } | Select-Object -First 1
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=LapisGpuProbeTest" -CertStoreLocation "Cert:\CurrentUser\My" -NotBefore ([datetime]"2020-01-01T00:00:00") -NotAfter ([datetime]"2035-01-01T00:00:00")
+          Export-Certificate -Cert $cert -FilePath out_gpu\LapisGpuProbeTest.cer | Out-Null
+          if ($signtool) {
+            & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint out_gpu\LapisGpuProbe.sys
+          }
+          Get-ChildItem out_gpu
+
+      - name: Upload LapisGpuProbe ARM64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lapis-gpu-probe-arm64
+          path: out_gpu/*
+
+      - name: Publish to Release lapis-gpu-probe-v1
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view lapis-gpu-probe-v1 >/dev/null 2>&1; then
+            gh release upload lapis-gpu-probe-v1 out_gpu/* --clobber
+          else
+            gh release create lapis-gpu-probe-v1 out_gpu/* \
+              --title "TB520FU (lapis) LapisGpuProbe ARM64 v1" \
+              --notes "Windows 11 ARM64 Stage-1 read-only GPU probe (legacy WDM, ZERO MMIO writes). Test-signed .sys CN=LapisGpuProbeTest (2020-01-01..2035-01-01) + .cer + lapis_gpu_probe.exe CLI. Requires bcdedit testsigning on; sc create/start LapisGpuProbe, never touches MMIO/SMC in DriverEntry."
+          fi
