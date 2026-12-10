@@ -49,17 +49,18 @@ jobs:
           $sdkArmPkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.SDK.CPP.arm64.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
           $wdkPkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.WDK.ARM64.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
 
-          $incShared = (Get-ChildItem "$sdkPkg\c\Include\*\shared" | Select-Object -First 1).FullName
-          $incUm     = (Get-ChildItem "$sdkPkg\c\Include\*\um"     | Select-Object -First 1).FullName
-          $incKm     = (Get-ChildItem "$wdkPkg\c\Include\*\km"     | Select-Object -First 1).FullName
-          $incKmCrt  = (Get-ChildItem "$wdkPkg\c\Include\*\km\crt" | Select-Object -First 1).FullName
-          $incUcrt   = (Get-ChildItem "$sdkPkg\c\Include\*\ucrt" | Select-Object -First 1).FullName
+          $incShared = (Get-ChildItem "$sdkPkg\c\Include" -Recurse -Filter "winapifamily.h" | Select-Object -First 1).DirectoryName
+          $incUm     = (Get-ChildItem "$sdkPkg\c\Include" -Recurse -Filter "windows.h"      | Select-Object -First 1).DirectoryName
+          $incUcrt   = (Get-ChildItem "$sdkPkg\c\Include" -Recurse -Filter "stdio.h"        | Select-Object -First 1).DirectoryName
+          $incKm     = (Get-ChildItem "$wdkPkg\c\Include" -Recurse -Filter "ntddk.h"        | Select-Object -First 1).DirectoryName
+          $incKmCrt  = (Get-ChildItem "$wdkPkg\c\Include\*\km\crt" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          if (-not $incKmCrt) { $incKmCrt = $incKm }
 
-          $libKm     = (Get-ChildItem "$wdkPkg\c\Lib\*\km\arm64"  | Select-Object -First 1).FullName
-          $libUm     = (Get-ChildItem "$sdkArmPkg\c\Lib\*\um\arm64"  | Select-Object -First 1).FullName
-          if (-not $libUm) { $libUm = (Get-ChildItem "$sdkPkg\c\Lib\*\um\arm64" | Select-Object -First 1).FullName }
-          $libUcrt   = (Get-ChildItem "$sdkArmPkg\c\Lib\*\ucrt\arm64" | Select-Object -First 1).FullName
-          if (-not $libUcrt) { $libUcrt = (Get-ChildItem "$sdkPkg\c\Lib\*\ucrt\arm64" | Select-Object -First 1).FullName }
+          $libKm     = (Get-ChildItem "$wdkPkg\c\Lib" -Recurse -Filter "ntoskrnl.lib" | Where-Object { $_.FullName -match "arm64" } | Select-Object -First 1).DirectoryName
+          $libUm     = (Get-ChildItem "$sdkArmPkg\c" -Recurse -Filter "kernel32.lib" | Select-Object -First 1).DirectoryName
+          $libUcrt   = (Get-ChildItem "$sdkArmPkg\c" -Recurse -Filter "libucrt.lib"  | Select-Object -First 1).DirectoryName
+          Write-Host "INC shared=$incShared um=$incUm ucrt=$incUcrt km=$incKm kmcrt=$incKmCrt"
+          Write-Host "LIB km=$libKm um=$libUm ucrt=$libUcrt"
           $wdkBin    = (Get-ChildItem "$wdkPkg\c\bin\*\x86" | Select-Object -First 1).FullName
           if (-not $wdkBin) { $wdkBin = (Get-ChildItem "$wdkPkg\c\bin\*\x64" | Select-Object -First 1).FullName }
           $wdkBinX64 = (Get-ChildItem "$wdkPkg\c\bin\*\x64" | Select-Object -First 1).FullName
