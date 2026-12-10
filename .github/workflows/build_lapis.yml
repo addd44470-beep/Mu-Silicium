@@ -31,7 +31,8 @@ jobs:
           PY
           git submodule update --init --depth 1 Silicium-ACPI
           cp -v Silicium-ACPI/Common/SSDT.aml Platforms/Lenovo/lapisPkg/AcpiTables/
-          cp -v Silicium-ACPI/Silicon/Qualcomm/Kailua/{APIC,DBG2,FACP,GTDT,PPTT}.aml Platforms/Lenovo/lapisPkg/AcpiTables/
+          cp -v Silicium-ACPI/Silicon/Qualcomm/Kailua/{DBG2,FACP,GTDT,PPTT}.aml Platforms/Lenovo/lapisPkg/AcpiTables/
+          test "$(stat -c%s Platforms/Lenovo/lapisPkg/AcpiTables/APIC.aml)" = "732"
           cp -v Silicium-ACPI/Platforms/ZTE/nx729j/DSDT.aml Platforms/Lenovo/lapisPkg/AcpiTables/DSDT.aml
           ls -la Platforms/Lenovo/lapisPkg Platforms/Lenovo/lapisPkg/AcpiTables Platforms/Lenovo/lapisPkg/Drivers
 
@@ -101,7 +102,7 @@ jobs:
                   uncomment('AcpiTables/AcpiTables.inf', 'SSDT-PCIE.aml')
           PY
 
-      - name: "v16 g5: no USB host, LAPIS_STAGE=5 (+ RC mask, SID, SMMU, MCFG, SSDT-PCIE variant b, dynamic MCFG only)"
+      - name: "v17 g5: no USB host, LAPIS_STAGE=5 (+ RC mask, SID, SMMU, MCFG, SSDT-PCIE variant b, dynamic MCFG only)"
         run: |
           export CLANGPDB_AARCH64_PREFIX=aarch64-linux-gnu-
           rm -rf Platforms && cp -r /tmp/pristine_platforms Platforms
@@ -113,7 +114,7 @@ jobs:
           grep -n "define LAPIS_STAGE" Platforms/Lenovo/lapisPkg/Drivers/LapisPcieDxe/LapisPcieDxe.c
           grep -n "SSDT-PCIE" Platforms/Lenovo/lapisPkg/AcpiTables/AcpiTables.inf
           python3 ./build_uefi.py -d lapis -r RELEASE -c
-          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v16-g5-release.img
+          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v17-g5-release.img
 
       - name: Publish images to GitHub Release
         if: success()
@@ -121,18 +122,18 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ls -lh out_imgs/
-          if gh release view lapis-v16 >/dev/null 2>&1; then
-            gh release upload lapis-v16 out_imgs/*.img --clobber
+          if gh release view lapis-v17 >/dev/null 2>&1; then
+            gh release upload lapis-v17 out_imgs/*.img --clobber
           else
-            gh release create lapis-v16 out_imgs/*.img \
-              --title "TB520FU (lapis) UEFI v16 - PCIe/ACPI enumeration fixes (g5, LAPIS_STAGE=5)" \
-              --notes "v16 PCIe/ACPI fixes on the no-USB-host baseline (LapisUsbHostDxe + SSDT-USBH removed, giulia USB/SPMI): valid 60-byte MCFG (dynamic InstallMcfg only, no static MCFG table in FV, so XSDT has only one MCFG), SSDT-PCIE variant b (_BBN=0, WordBusNumber 0x0000..0x0001 len 0x0002), corrected _OSC (PCI Host Bridge UUID, in-place Arg3 buffer), _CRS WordBusNumber+DWordMemory, _PRT GSIV 181-184, LAPIS_STAGE=5 (RC mask, SID, SMMU, MCFG, SSDT-PCIE). Test with fastboot boot only, Internal Storage. Known good fallback: v10a / v6."
+            gh release create lapis-v17 out_imgs/*.img \
+              --title "TB520FU (lapis) UEFI v17 - PCIe/ACPI enumeration fixes (g5, LAPIS_STAGE=5)" \
+              --notes "v17 PCIe/ACPI fixes on the no-USB-host baseline (LapisUsbHostDxe + SSDT-USBH removed, giulia USB/SPMI): valid 60-byte MCFG (dynamic InstallMcfg only, no static MCFG table in FV, so XSDT has only one MCFG), SSDT-PCIE variant b (_BBN=0, WordBusNumber 0x0000..0x0001 len 0x0002), corrected _OSC (PCI Host Bridge UUID, in-place Arg3 buffer), _CRS WordBusNumber+DWordMemory, _PRT GSIV 181-184, LAPIS_STAGE=5 (RC mask, SID, SMMU, MCFG, SSDT-PCIE). Test with fastboot boot only, Internal Storage. Known good fallback: v10a / v6."
           fi
       - name: Upload bundle
         if: success()
         uses: actions/upload-artifact@v7
         with:
-          name: lapis-uefi-v16-bundle
+          name: lapis-uefi-v17-bundle
           path: out_imgs/*.img
           compression-level: 9
 
