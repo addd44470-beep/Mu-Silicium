@@ -69,7 +69,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path out_gpu | Out-Null
 
           # --- kernel driver objects: legacy WDM, /kernel /W4 /WX ---
-          $kernelSrcs = @("LapisGpuBringup.c", "lapis_smmu_pt.c", "lapis_gmu_hfi.c", "lapis_cp_zap.c")
+          $kernelSrcs = @("LapisGpuBringup.c", "lapis_smmu_pt.c", "lapis_gmu_hfi.c", "lapis_cp_zap.c", "lapis_msm_escape.c")
           foreach ($src in $kernelSrcs) {
             $obj = "out_gpu\" + [System.IO.Path]::GetFileNameWithoutExtension($src) + ".obj"
             & $cl /nologo /c /kernel /Zi /W4 /WX /wd4324 /wd4201 /wd4214 /wd4115 /O2 /Oi /GL `
@@ -102,7 +102,7 @@ jobs:
           & $link /nologo /DRIVER /SUBSYSTEM:NATIVE,10.00 /MACHINE:ARM64 /ENTRY:GsDriverEntry /LTCG `
             /NODEFAULTLIB /INTEGRITYCHECK /OPT:REF /OPT:ICF `
             /LIBPATH:"$libKm" `
-            /OUT:"out_gpu\LapisGpuBringup.sys" out_gpu\LapisGpuBringup.obj out_gpu\lapis_smmu_pt.obj out_gpu\lapis_gmu_hfi.obj out_gpu\lapis_cp_zap.obj out_gpu\lapis_smc_arm64.obj `
+            /OUT:"out_gpu\LapisGpuBringup.sys" out_gpu\LapisGpuBringup.obj out_gpu\lapis_smmu_pt.obj out_gpu\lapis_gmu_hfi.obj out_gpu\lapis_cp_zap.obj out_gpu\lapis_msm_escape.obj out_gpu\lapis_smc_arm64.obj `
             ntoskrnl.lib hal.lib wmilib.lib BufferOverflowFastFailK.lib @extraLibs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
