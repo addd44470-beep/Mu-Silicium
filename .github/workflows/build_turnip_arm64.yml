@@ -38,7 +38,7 @@ jobs:
           choco install -y winflexbison3 --no-progress
           Invoke-WebRequest -Uri "https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-windows-x86_64-release.zip" -OutFile glslang.zip
           Expand-Archive -Path glslang.zip -DestinationPath glslang_bin -Force
-          $gv = (Get-ChildItem glslang_bin -Recurse -Filter "glslangValidator.exe" | Select-Object -First 1).FullName
+          $gv = (Get-ChildItem glslang_bin -Recurse -File | Where-Object { $_.Name -in @("glslang.exe","glslangValidator.exe") } | Select-Object -First 1).FullName; if (-not $gv) { Get-ChildItem glslang_bin -Recurse; throw "glslang exe not found" }; Write-Host "Using glslang: $gv"
           & $gv -V -o turnip_pkg/compute.spv turnip_pkg/compute.comp
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -c "import struct, pathlib; b=pathlib.Path('turnip_pkg/compute.spv').read_bytes(); w=struct.unpack(f'<{len(b)//4}I', b); pathlib.Path('turnip_pkg/compute_spv.h').write_text('static const uint32_t compute_spv[] = {\n' + ',\n'.join(f'  0x{x:08x}u' for x in w) + '\n};\n')"
