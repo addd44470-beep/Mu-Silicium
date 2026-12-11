@@ -88,7 +88,7 @@ jobs:
             -Dvulkan-drivers=freedreno -Dfreedreno-kmds=wddm `
             -Dglx=disabled -Degl=disabled -Dgles1=disabled -Dgles2=disabled `
             -Dopengl=false -Dllvm=disabled -Dshader-cache=disabled `
-            -Dzlib=disabled -Dzstd=disabled -Dxmlconfig=disabled -Dexpat=disabled `
+            -Dzlib=enabled -Dzstd=disabled -Dxmlconfig=disabled -Dexpat=disabled `
             -Dbuild-tests=false
           if ($LASTEXITCODE -ne 0) {
             Get-Content build_arm64\meson-logs\meson-log.txt -Tail 120
