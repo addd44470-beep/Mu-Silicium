@@ -102,7 +102,7 @@ jobs:
                   uncomment('AcpiTables/AcpiTables.inf', 'SSDT-PCIE.aml')
           PY
 
-      - name: "v18 gpuprobe: no USB host, LAPIS_STAGE=5 (+ RC mask, SID, SMMU, MCFG, SSDT-PCIE variant b, dynamic MCFG only, read-only LapisGpuProbeDxe LGP1)"
+      - name: "v19 gpupower: no USB host, LAPIS_STAGE=5 (+ RC mask, SID, SMMU, MCFG, SSDT-PCIE variant b, dynamic MCFG only, read-only LapisGpuProbeDxe LGP1, LapisGpuPowerDxe LGP2 GPU power-on)"
         run: |
           export CLANGPDB_AARCH64_PREFIX=aarch64-linux-gnu-
           rm -rf Platforms && cp -r /tmp/pristine_platforms Platforms
@@ -114,7 +114,7 @@ jobs:
           grep -n "define LAPIS_STAGE" Platforms/Lenovo/lapisPkg/Drivers/LapisPcieDxe/LapisPcieDxe.c
           grep -n "SSDT-PCIE" Platforms/Lenovo/lapisPkg/AcpiTables/AcpiTables.inf
           python3 ./build_uefi.py -d lapis -r RELEASE -c
-          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v18-gpuprobe-release.img
+          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v19-gpupower-release.img
 
       - name: Publish images to GitHub Release
         if: success()
@@ -122,18 +122,18 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ls -lh out_imgs/
-          if gh release view lapis-v18 >/dev/null 2>&1; then
-            gh release upload lapis-v18 out_imgs/*.img --clobber
+          if gh release view lapis-v19 >/dev/null 2>&1; then
+            gh release upload lapis-v19 out_imgs/*.img --clobber
           else
-            gh release create lapis-v18 out_imgs/*.img \
-              --title "TB520FU (lapis) UEFI v18 - read-only GPU probe (gpuprobe, LAPIS_STAGE=5)" \
-              --notes "v18 gpuprobe on the no-USB-host baseline (LapisUsbHostDxe + SSDT-USBH removed, giulia USB/SPMI): valid 60-byte MCFG (dynamic InstallMcfg only, no static MCFG table in FV, so XSDT has only one MCFG), SSDT-PCIE variant b (_BBN=0, WordBusNumber 0x0000..0x0001 len 0x0002), corrected _OSC (PCI Host Bridge UUID, in-place Arg3 buffer), _CRS WordBusNumber+DWordMemory, _PRT GSIV 181-184, LAPIS_STAGE=5 (RC mask, SID, SMMU, MCFG, SSDT-PCIE), plus 100% read-only LapisGpuProbeDxe: at ReadyToBoot it queries 19 GPU clocks, 6 power domains and 8 NPA nodes (read-only methods only, ABI-guarded), reads 5 always-on GCC registers (0x00152000, 0x00171000, 0x00171004, 0x00171010, 0x00171018), makes zero MMIO writes, and installs the packed ACPI table LGP1 (1512 bytes, OEM LAPIS/GPUPROBE) for decoding with parse_lgp1.py. Test with fastboot boot only, Internal Storage. Known good fallback: v10a / v6."
+            gh release create lapis-v19 out_imgs/*.img \
+              --title "TB520FU (lapis) UEFI v19 - GPU power-on (gpupower, LAPIS_STAGE=5)" \
+              --notes "v19 gpupower on the no-USB-host baseline (LapisUsbHostDxe + SSDT-USBH removed, giulia USB/SPMI): valid 60-byte MCFG (dynamic InstallMcfg only, no static MCFG table in FV, so XSDT has only one MCFG), SSDT-PCIE variant b (_BBN=0, WordBusNumber 0x0000..0x0001 len 0x0002), corrected _OSC (PCI Host Bridge UUID, in-place Arg3 buffer), _CRS WordBusNumber+DWordMemory, _PRT GSIV 181-184, LAPIS_STAGE=5 (RC mask, SID, SMMU, MCFG, SSDT-PCIE), plus 100% read-only LapisGpuProbeDxe (LGP1, 1512 bytes, parse_lgp1.py) and new mutating LapisGpuPowerDxe: at ReadyToBoot (TPL_CALLBACK, once, never aborts boot) it maps GCC/GPUCC/SMMU MMIO via gDS, snapshots 5 GCC + 16 GPUCC registers before/after, votes /vcs/vdd_cx,/vcs/vdd_mxa,/vcs/vdd_mxc at 384 and /vcs/vdd_gx at 256 via NPA (clientType 0x40, handles retained, Query before/after), enables 5 GCC GPU clocks, enables gpu_cc_cx_gdsc (clearing CX SW_COLLAPSE and polling PWR_ON 2000us/10us when collapsed), enables 8 GPUCC CX/HUB/SMMU/GMU clocks, programs safe hub (0x00100505) / GMU (0x00100001) RCGs only when ROOT_OFF is set and ensures 6 CBCR enable bits, enables gpu_cc_gx_gdsc plus gx_gmu/gx_gfx3d only when CX is on and vdd_gx succeeded, reads SMMU IDR0/IDR1 only when CX is on and the SMMU vote clock is unhalted (else 0xDEAD0000), and installs packed ACPI table LGP2 (1556 bytes, OEM LAPIS/GPUPOWER) for decoding with parse_lgp2.py. Test with fastboot boot only, Internal Storage. Known good fallback: v18 gpuprobe / v10a / v6."
           fi
       - name: Upload bundle
         if: success()
         uses: actions/upload-artifact@v7
         with:
-          name: lapis-uefi-v18-bundle
+          name: lapis-uefi-v19-bundle
           path: out_imgs/*.img
           compression-level: 9
 
