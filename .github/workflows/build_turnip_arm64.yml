@@ -1,0 +1,126 @@
+name: Build Mesa Turnip ARM64 (Adreno 750 / TopazGpu WDM)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'turnip_arm64.zip'
+      - '.github/workflows/build_turnip_arm64.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-turnip-arm64:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract turnip_arm64.zip and fetch Mesa 62f1e49a
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Expand-Archive -Path turnip_arm64.zip -DestinationPath turnip_pkg -Force
+          New-Item -ItemType Directory -Force -Path mesa | Out-Null
+          git -C mesa init
+          git -C mesa remote add origin https://gitlab.freedesktop.org/mesa/mesa.git
+          git -C mesa fetch --depth 1 origin 62f1e49a1eb3a408f748725326fe53447887f97d
+          git -C mesa checkout FETCH_HEAD
+          python turnip_pkg/apply_turnip_patches.py mesa turnip_pkg
+
+      - name: Install Meson, Ninja, Mako, PyYAML, WinFlexBison and glslang
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -m pip install --upgrade pip
+          python -m pip install meson ninja mako pyyaml
+          choco install -y winflexbison3 --no-progress
+          Invoke-WebRequest -Uri "https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-windows-x86_64-release.zip" -OutFile glslang.zip
+          Expand-Archive -Path glslang.zip -DestinationPath glslang_bin -Force
+          $gv = (Get-ChildItem glslang_bin -Recurse -Filter "glslangValidator.exe" | Select-Object -First 1).FullName
+          & $gv -V -o turnip_pkg/compute.spv turnip_pkg/compute.comp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c "import struct, pathlib; b=pathlib.Path('turnip_pkg/compute.spv').read_bytes(); w=struct.unpack(f'<{len(b)//4}I', b); pathlib.Path('turnip_pkg/compute_spv.h').write_text('static const uint32_t compute_spv[] = {\n' + ',\n'.join(f'  0x{x:08x}u' for x in w) + '\n};\n')"
+          Write-Host "Generated compute_spv.h:" (Get-Item turnip_pkg/compute_spv.h).Length "B"
+
+      - name: Build vulkan_freedreno.dll + test_turnip_a740.exe + test_turnip_compute.exe (ARM64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $vcvars = Join-Path $vs "VC\Auxiliary\Build\vcvarsamd64_arm64.bat"
+          if (-not (Test-Path $vcvars)) { throw "vcvarsamd64_arm64.bat not found at $vcvars" }
+          cmd /c "`"$vcvars`" && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { Set-Item -Path "Env:$($matches[1])" -Value $matches[2] }
+          }
+          $llvmDirs = @("$vs\VC\Tools\Llvm\x64\bin", "C:\Program Files\LLVM\bin", "$vs\VC\Tools\Llvm\bin")
+          $llvmBin = $llvmDirs | Where-Object { Test-Path (Join-Path $_ "clang-cl.exe") } | Select-Object -First 1
+          if (-not $llvmBin) { throw "clang-cl.exe not found" }
+          $env:PATH = "$llvmBin;$env:PATH"
+          Write-Host "VS=$vs LLVM=$llvmBin"
+          & "$llvmBin\clang-cl.exe" --version
+
+          $crossLines = @(
+            "[binaries]",
+            "c = ['clang-cl', '--target=aarch64-pc-windows-msvc']",
+            "cpp = ['clang-cl', '--target=aarch64-pc-windows-msvc']",
+            "ar = 'llvm-lib'",
+            "c_ld = 'lld-link'",
+            "cpp_ld = 'lld-link'",
+            "",
+            "[built-in options]",
+            "c_args = ['-Wno-error', '-Wno-microsoft-enum-value', '-Wno-gnu-variable-sized-type-not-at-end', '-Wno-unused-function']",
+            "cpp_args = ['-Wno-error', '-Wno-microsoft-enum-value', '-Wno-gnu-variable-sized-type-not-at-end', '-Wno-unused-function']",
+            "",
+            "[host_machine]",
+            "system = 'windows'",
+            "cpu_family = 'aarch64'",
+            "cpu = 'aarch64'",
+            "endian = 'little'"
+          )
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) "arm64-clang-cl.ini"), ($crossLines -join "`n") + "`n")
+
+          meson setup build_arm64 mesa `
+            --cross-file arm64-clang-cl.ini `
+            --buildtype=release -Db_vscrt=mt `
+            -Dplatforms=windows -Dgallium-drivers= `
+            -Dvulkan-drivers=freedreno -Dfreedreno-kmds=wddm `
+            -Dglx=disabled -Degl=disabled -Dgles1=disabled -Dgles2=disabled `
+            -Dopengl=false -Dllvm=disabled -Dshader-cache=disabled `
+            -Dzlib=disabled -Dzstd=disabled -Dxmlconfig=disabled -Dexpat=disabled `
+            -Dbuild-tests=false
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content build_arm64\meson-logs\meson-log.txt -Tail 120
+            exit $LASTEXITCODE
+          }
+          ninja -C build_arm64 src/freedreno/vulkan/vulkan_freedreno.dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          New-Item -ItemType Directory -Force -Path out_turnip | Out-Null
+          Copy-Item build_arm64\src\freedreno\vulkan\vulkan_freedreno.dll out_turnip\
+          & clang-cl --target=aarch64-pc-windows-msvc /nologo /O2 /MT /I mesa\include /I turnip_pkg `
+            turnip_pkg\test_turnip_a740.c /Fe:out_turnip\test_turnip_a740.exe /link /MACHINE:ARM64 kernel32.lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & clang-cl --target=aarch64-pc-windows-msvc /nologo /O2 /MT /I mesa\include /I turnip_pkg `
+            turnip_pkg\test_turnip_compute.c /Fe:out_turnip\test_turnip_compute.exe /link /MACHINE:ARM64 kernel32.lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item turnip_pkg\compute.spv out_turnip\
+          Get-ChildItem out_turnip
+
+      - name: Upload Turnip ARM64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lapis-turnip-arm64
+          path: out_turnip/*
+
+      - name: Publish to Release lapis-turnip-v1
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view lapis-turnip-v1 >/dev/null 2>&1; then
+            gh release upload lapis-turnip-v1 out_turnip/* --clobber
+          else
+            gh release create lapis-turnip-v1 out_turnip/* --title "TB520FU (lapis) Mesa Turnip ARM64 v1" --notes "Mesa 24.3 Turnip ARM64 over TopazGpu WDM"
+          fi
