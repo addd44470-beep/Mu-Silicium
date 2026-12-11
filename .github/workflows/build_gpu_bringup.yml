@@ -1,0 +1,156 @@
+name: Build LapisGpuBringup ARM64 Driver + CLI
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - 'lapis_gpu_bringup.zip'
+      - '.github/workflows/build_gpu_bringup.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract LapisGpuBringup source
+        shell: powershell
+        run: |
+          Expand-Archive -Path lapis_gpu_bringup.zip -DestinationPath gpu_src -Force
+          Get-ChildItem gpu_src
+
+      - name: Install WDK & SDK ARM64 NuGet packages
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force -Path wdk_pkgs | Out-Null
+          nuget install Microsoft.Windows.SDK.CPP -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+          nuget install Microsoft.Windows.SDK.CPP.arm64 -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+          nuget install Microsoft.Windows.WDK.ARM64 -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+          Get-ChildItem wdk_pkgs -Depth 2
+
+      - name: Locate MSVC ARM64 toolchain and build LapisGpuBringup.sys + lapis_gpu_bringup.exe
+        shell: powershell
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (-not $vsPath) { throw "MSVC ARM64 tools not found" }
+          $vcTools = (Get-ChildItem "$vsPath\VC\Tools\MSVC" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $cl = "$vcTools\bin\Hostx64\arm64\cl.exe"
+          $armasm64 = "$vcTools\bin\Hostx64\arm64\armasm64.exe"
+          $link = "$vcTools\bin\Hostx64\arm64\link.exe"
+          $dumpbin = "$vcTools\bin\Hostx64\arm64\dumpbin.exe"
+          if (-not (Test-Path $armasm64)) { throw "armasm64.exe not found at $armasm64" }
+
+          $sdkPkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.SDK.CPP.10.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $sdkArmPkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.SDK.CPP.arm64.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $wdkPkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.WDK.ARM64.*" | Select-Object -First 1)
+          if (-not $wdkPkg) { $wdkPkg = Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.WDK.ARM64.*" | Sort-Object Name -Descending | Select-Object -First 1 }
+          $wdkPkg = $wdkPkg.FullName
+
+          $incShared = (Get-ChildItem "$sdkPkg\c\Include" -Recurse -Filter "winapifamily.h" | Select-Object -First 1).DirectoryName
+          $incUm     = (Get-ChildItem "$sdkPkg\c\Include" -Recurse -Filter "windows.h"      | Select-Object -First 1).DirectoryName
+          $incUcrt   = (Get-ChildItem "$sdkPkg\c\Include" -Recurse -Filter "stdio.h"        | Select-Object -First 1).DirectoryName
+          $incKm     = (Get-ChildItem "$wdkPkg\c\Include" -Recurse -Filter "ntddk.h"        | Select-Object -First 1).DirectoryName
+          $incKmCrt  = (Get-ChildItem "$wdkPkg\c\Include\*\km\crt" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          if (-not $incKmCrt) { $incKmCrt = $incKm }
+
+          $libKm     = (Get-ChildItem "$wdkPkg\c\Lib" -Recurse -Filter "ntoskrnl.lib" | Where-Object { $_.FullName -match "arm64" } | Select-Object -First 1).DirectoryName
+          $libUm     = (Get-ChildItem "$sdkArmPkg\c" -Recurse -Filter "kernel32.lib" | Select-Object -First 1).DirectoryName
+          $libUcrt   = (Get-ChildItem "$sdkArmPkg\c" -Recurse -Filter "libucrt.lib"  | Select-Object -First 1).DirectoryName
+          Write-Host "INC shared=$incShared um=$incUm ucrt=$incUcrt km=$incKm kmcrt=$incKmCrt"
+          Write-Host "LIB km=$libKm um=$libUm ucrt=$libUcrt"
+          Write-Host "VC: $vcTools"
+          Write-Host "armasm64: $armasm64"
+
+          New-Item -ItemType Directory -Force -Path out_gpu | Out-Null
+
+          # --- kernel driver objects: legacy WDM, /kernel /W4 /WX ---
+          $kernelSrcs = @("LapisGpuBringup.c", "lapis_smmu_pt.c", "lapis_gmu_hfi.c", "lapis_cp_zap.c")
+          foreach ($src in $kernelSrcs) {
+            $obj = "out_gpu\" + [System.IO.Path]::GetFileNameWithoutExtension($src) + ".obj"
+            & $cl /nologo /c /kernel /Zi /W4 /WX /wd4324 /wd4201 /wd4214 /wd4115 /O2 /Oi /GL `
+              /D "_ARM64_" /D "ARM64" /D "_WIN64" /D "NTDDI_VERSION=0x0A000010" /D "WINVER=0x0A00" /D "_WIN32_WINNT=0x0A00" `
+              /D "POOL_NX_OPTIN=1" `
+              /I "$incKmCrt" /I "$incKm" /I "$incShared" /I "$vcTools\include" `
+              /Fo"$obj" "gpu_src\$src"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+          # --- SMC stub: armasm64.exe (MSVC ARM64 assembler) ---
+          & $armasm64 -o "out_gpu\lapis_smc_arm64.obj" "gpu_src\lapis_smc_arm64.asm"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $extraLibs = @()
+          $vcArmLib = "$vcTools\lib\arm64"
+          $wantSyms = @("_InterlockedCompareExchange", "__security_push_cookie")
+          $searchLibs = @(Get-ChildItem "$libKm\*.lib" -ErrorAction SilentlyContinue) + @(Get-ChildItem "$vcArmLib\*.lib" -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(libvcruntime|vcruntime|libcmt|msvcrt|arm64|BufferOverflow)' })
+          foreach ($sym in $wantSyms) {
+            foreach ($lib in $searchLibs) {
+              $hit = & $dumpbin /LINKERMEMBER:1 $lib.FullName 2>$null | Select-String -SimpleMatch $sym
+              if ($hit) {
+                Write-Host "Symbol $sym found in $($lib.FullName)"
+                if ($extraLibs -notcontains $lib.FullName) { $extraLibs += $lib.FullName }
+                break
+              }
+            }
+          }
+
+          & $link /nologo /DRIVER /SUBSYSTEM:NATIVE,10.00 /MACHINE:ARM64 /ENTRY:GsDriverEntry /LTCG `
+            /NODEFAULTLIB /INTEGRITYCHECK /OPT:REF /OPT:ICF `
+            /LIBPATH:"$libKm" `
+            /OUT:"out_gpu\LapisGpuBringup.sys" out_gpu\LapisGpuBringup.obj out_gpu\lapis_smmu_pt.obj out_gpu\lapis_gmu_hfi.obj out_gpu\lapis_cp_zap.obj out_gpu\lapis_smc_arm64.obj `
+            ntoskrnl.lib hal.lib wmilib.lib BufferOverflowFastFailK.lib @extraLibs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # --- user-mode CLI: lapis_gpu_bringup.exe (/MT, static CRT) ---
+          & $cl /nologo /c /Zi /W4 /WX /O2 /MT `
+            /D "_ARM64_" /D "ARM64" /D "_WIN64" /D "NTDDI_VERSION=0x0A000010" /D "WINVER=0x0A00" /D "_WIN32_WINNT=0x0A00" `
+            /I "$incUcrt" /I "$incUm" /I "$incShared" /I "$vcTools\include" /I "gpu_src" `
+            /Fo"out_gpu\lapis_gpu_bringup_cli.obj" gpu_src\lapis_gpu_bringup_cli.c
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & $link /nologo /SUBSYSTEM:CONSOLE /MACHINE:ARM64 `
+            /LIBPATH:"$libUm" /LIBPATH:"$libUcrt" /LIBPATH:"$vcArmLib" `
+            /OUT:"out_gpu\lapis_gpu_bringup.exe" out_gpu\lapis_gpu_bringup_cli.obj kernel32.lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & $dumpbin /headers out_gpu\LapisGpuBringup.sys | Select-String -Pattern "machine|subsystem"
+          & $dumpbin /headers out_gpu\lapis_gpu_bringup.exe | Select-String -Pattern "machine|subsystem"
+
+          # Self-sign .sys (CN=LapisGpuBringupTest2020, 2020-01-01..2035-01-01) + export .cer.
+          # Fall back to Set-AuthenticodeSignature when signtool.exe is missing.
+          $signtool = Get-ChildItem $wdkPkg -Recurse -Filter "signtool.exe" | Where-Object { $_.FullName -match "x64" } | Select-Object -First 1
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=LapisGpuBringupTest2020" -CertStoreLocation "Cert:\CurrentUser\My" -NotBefore ([datetime]"2020-01-01T00:00:00") -NotAfter ([datetime]"2035-01-01T00:00:00")
+          Export-Certificate -Cert $cert -FilePath out_gpu\LapisGpuBringupTest2020.cer | Out-Null
+          if ($signtool) {
+            & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint out_gpu\LapisGpuBringup.sys
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed with $LASTEXITCODE" }
+          } else {
+            Write-Host "signtool.exe not found; falling back to Set-AuthenticodeSignature"
+            Set-AuthenticodeSignature -FilePath out_gpu\LapisGpuBringup.sys -Certificate $cert -HashAlgorithm SHA256 | Out-Null
+          }
+          Get-AuthenticodeSignature out_gpu\LapisGpuBringup.sys | Format-List Status,SignerCertificate
+          Get-ChildItem out_gpu
+
+      - name: Upload LapisGpuBringup ARM64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lapis-gpu-bringup-arm64
+          path: out_gpu/*
+
+      - name: Publish to Release lapis-gpu-bringup-v1
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view lapis-gpu-bringup-v1 >/dev/null 2>&1; then
+            gh release upload lapis-gpu-bringup-v1 out_gpu/* --clobber
+          else
+            gh release create lapis-gpu-bringup-v1 out_gpu/* \
+              --title "TB520FU (lapis) LapisGpuBringup ARM64 v1" \
+              --notes "Windows 11 ARM64 Stage-2A Adreno 750 bring-up (legacy WDM, no WDDM/KMDF). Test-signed .sys CN=LapisGpuBringupTest2020 (2020-01-01..2035-01-01) + .cer + lapis_gpu_bringup.exe CLI. Requires bcdedit testsigning on; firmware files at C:\lapis_gpu\fw\ (gmu_gen70900.bin, gen70900_sqe.fw, gen70900_zap.mbn); UEFI v19 power state required. Run elevated: lapis_gpu_bringup.exe --all (steps: fuse/cmd-db, PLL1+GMU RCG, SMMU CB0/CB5, GMU FW/HFI/OOB, CP init + MEM_WRITE fence, ZAP PIL + secure-mode exit)."
+          fi
