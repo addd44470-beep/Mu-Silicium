@@ -59,21 +59,24 @@ jobs:
           if (-not $llvmBin) { throw "clang-cl.exe not found" }
           $env:PATH = "$llvmBin;$env:PATH"
           Write-Host "VS=$vs LLVM=$llvmBin"
-          & "$llvmBin\clang-cl.exe" --version
+          Copy-Item "$llvmBin\clang-cl.exe" "$llvmBin\aarch64-pc-windows-msvc-clang-cl.exe" -Force
+          $ccVer = (& "$llvmBin\aarch64-pc-windows-msvc-clang-cl.exe" --version | Out-String)
+          Write-Host $ccVer
+          if ($ccVer -notmatch "Target:\s*aarch64") { throw "Expected aarch64 target, got: $ccVer" }
 
           $crossLines = @(
             "[binaries]",
-            "c = 'clang-cl'",
-            "cpp = 'clang-cl'",
+            "c = 'aarch64-pc-windows-msvc-clang-cl'",
+            "cpp = 'aarch64-pc-windows-msvc-clang-cl'",
             "ar = 'llvm-lib'",
             "c_ld = 'lld-link'",
             "cpp_ld = 'lld-link'",
             "",
             "[built-in options]",
-            "c_args = ['--target=aarch64-pc-windows-msvc', '-Wno-error', '-Wno-microsoft-enum-value', '-Wno-gnu-variable-sized-type-not-at-end', '-Wno-unused-function']",
-            "cpp_args = ['--target=aarch64-pc-windows-msvc', '-Wno-error', '-Wno-microsoft-enum-value', '-Wno-gnu-variable-sized-type-not-at-end', '-Wno-unused-function']",
-            "c_link_args = ['/MACHINE:ARM64']",
-            "cpp_link_args = ['/MACHINE:ARM64']",
+            "c_args = ['-Wno-error', '-Wno-microsoft-enum-value', '-Wno-gnu-variable-sized-type-not-at-end', '-Wno-unused-function']",
+            "cpp_args = ['-Wno-error', '-Wno-microsoft-enum-value', '-Wno-gnu-variable-sized-type-not-at-end', '-Wno-unused-function']",
+            "c_link_args = ['/MACHINE:ARM64', 'gdi32.lib', 'user32.lib', 'advapi32.lib', 'ws2_32.lib']",
+            "cpp_link_args = ['/MACHINE:ARM64', 'gdi32.lib', 'user32.lib', 'advapi32.lib', 'ws2_32.lib']",
             "",
             "[host_machine]",
             "system = 'windows'",
