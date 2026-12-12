@@ -113,7 +113,11 @@ jobs:
             Get-Content build_arm64\meson-logs\meson-log.txt -Tail 120
             exit $LASTEXITCODE
           }
-          ninja -C build_arm64
+          $target = (ninja -C build_arm64 -t targets all | Select-String -Pattern '^src/gallium/targets/d3d10umd/[^:]+\.dll:' | Select-Object -First 1).Line
+          if (-not $target) { throw "d3d10umd dll target not found in build.ninja" }
+          $target = ($target -split ':')[0]
+          Write-Host "Building exact Ninja target: $target"
+          ninja -C build_arm64 $target
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           New-Item -ItemType Directory -Force -Path out_umd | Out-Null
