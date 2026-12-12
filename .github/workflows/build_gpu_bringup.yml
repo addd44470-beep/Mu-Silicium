@@ -34,6 +34,8 @@ jobs:
 
       - name: Locate MSVC ARM64 toolchain and build LapisGpuBringup.sys + lapis_gpu_bringup.exe
         shell: powershell
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
@@ -120,6 +122,28 @@ jobs:
 
           & $dumpbin /headers out_gpu\LapisGpuBringup.sys | Select-String -Pattern "machine|subsystem"
           & $dumpbin /headers out_gpu\lapis_gpu_bringup.exe | Select-String -Pattern "machine|subsystem"
+
+          # --- optional ALU compute bench: bench_turnip_compute.exe (ARM64, /MT) ---
+          if (Test-Path "gpu_src\bench_alu.comp") {
+            gh release download 16.7.0 -R KhronosGroup/glslang -p "glslang-16.7.0-windows-x86_64-release.zip" -D glslang_dl --clobber
+            $gz = (Get-ChildItem glslang_dl -Filter "*.zip" | Select-Object -First 1).FullName
+            Expand-Archive -Path $gz -DestinationPath glslang_bin -Force
+            $gv = (Get-ChildItem glslang_bin -Recurse -File | Where-Object { $_.Name -in @("glslang.exe","glslangValidator.exe") } | Select-Object -First 1).FullName
+            & $gv -V -o out_gpu\bench_alu.spv gpu_src\bench_alu.comp
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            python -c "import struct, pathlib; b=pathlib.Path('out_gpu/bench_alu.spv').read_bytes(); w=struct.unpack(f'<{len(b)//4}I', b); pathlib.Path('gpu_src/bench_alu_spv.h').write_text('static const uint32_t bench_alu_spv[] = {\n' + ',\n'.join(f'  0x{x:08x}u' for x in w) + '\n};\n')"
+            gh repo clone KhronosGroup/Vulkan-Headers vk_hdrs -- --depth 1 --branch v1.3.292
+            & $cl /nologo /c /Zi /W3 /O2 /MT `
+              /D "_ARM64_" /D "ARM64" /D "_WIN64" /D "NTDDI_VERSION=0x0A000010" /D "WINVER=0x0A00" /D "_WIN32_WINNT=0x0A00" `
+              /I "$incUcrt" /I "$incUm" /I "$incShared" /I "$vcTools\include" /I "vk_hdrs\include" /I "gpu_src" `
+              /Fo"out_gpu\bench_turnip_compute.obj" gpu_src\bench_turnip_compute.c
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $link /nologo /SUBSYSTEM:CONSOLE /MACHINE:ARM64 `
+              /LIBPATH:"$libUm" /LIBPATH:"$libUcrt" /LIBPATH:"$vcArmLib" `
+              /OUT:"out_gpu\bench_turnip_compute.exe" out_gpu\bench_turnip_compute.obj kernel32.lib
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $dumpbin /headers out_gpu\bench_turnip_compute.exe | Select-String -Pattern "machine|subsystem"
+          }
 
           # Self-sign .sys (CN=LapisGpuBringupTest2020, 2020-01-01..2035-01-01) + export .cer.
           # Fall back to Set-AuthenticodeSignature when signtool.exe is missing.
