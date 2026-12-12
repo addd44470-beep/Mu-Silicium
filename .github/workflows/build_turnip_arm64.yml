@@ -49,25 +49,32 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
-          $vcvars = Join-Path $vs "VC\Auxiliary\Build\vcvarsamd64_arm64.bat"
-          if (-not (Test-Path $vcvars)) { throw "vcvarsamd64_arm64.bat not found at $vcvars" }
-          cmd /c "`"$vcvars`" && set" | ForEach-Object {
-            if ($_ -match '^([^=]+)=(.*)$') { Set-Item -Path "Env:$($matches[1])" -Value $matches[2] }
-          }
-          $llvmDirs = @("$vs\VC\Tools\Llvm\x64\bin", "C:\Program Files\LLVM\bin", "$vs\VC\Tools\Llvm\bin")
-          $llvmBin = $llvmDirs | Where-Object { Test-Path (Join-Path $_ "clang-cl.exe") } | Select-Object -First 1
+          $llvmBin = @("$vs\VC\Tools\Llvm\x64\bin", "C:\Program Files\LLVM\bin", "$vs\VC\Tools\Llvm\bin") | Where-Object { Test-Path (Join-Path $_ "clang-cl.exe") } | Select-Object -First 1
           if (-not $llvmBin) { throw "clang-cl.exe not found" }
+          $env:LAPIS_REAL_CLANG_CL = Join-Path $llvmBin "clang-cl.exe"
+          New-Item -ItemType Directory -Force -Path wrap_bin | Out-Null
+          $wl = @(
+            '#define WIN32_LEAN_AND_MEAN',
+            '#include <windows.h>',
+            'int main(void){WCHAR rp[4096];DWORD rl=GetEnvironmentVariableW(L"LAPIS_REAL_CLANG_CL",rp,4096);if(!rl||rl>=4096)return 120;',
+            'LPCWSTR c=GetCommandLineW();if(*c==L''"''){c++;while(*c&&*c!=L''"'')c++;if(*c==L''"'')c++;}else{while(*c&&*c!=L'' ''&&*c!=L''\t'')c++;}',
+            'const WCHAR*t=L" --target=aarch64-pc-windows-msvc ";WCHAR*b=(WCHAR*)HeapAlloc(GetProcessHeap(),0,((size_t)rl+lstrlenW(t)+lstrlenW(c)+16)*2);',
+            'lstrcpyW(b,L"\"");lstrcatW(b,rp);lstrcatW(b,L"\"");lstrcatW(b,t);lstrcatW(b,c);STARTUPINFOW si={sizeof(si)};PROCESS_INFORMATION pi={0};',
+            'if(!CreateProcessW(rp,b,0,0,1,0,0,0,&si,&pi))return 122;WaitForSingleObject(pi.hProcess,INFINITE);DWORD ec=1;GetExitCodeProcess(pi.hProcess,&ec);return (int)ec;}'
+          )
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) "wrap_bin\wrap.c"), ($wl -join "`n") + "`n")
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && cl /nologo /O2 /Fe:wrap_bin\clang-cl.exe wrap_bin\wrap.c"
+          if ($LASTEXITCODE -ne 0) { throw "wrapper build failed" }
+
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvarsamd64_arm64.bat`" && set" | ForEach-Object { if ($_ -match '^([^=]+)=(.*)$') { Set-Item -Path "Env:$($matches[1])" -Value $matches[2] } }
+          $wrapExe = ((Join-Path (Resolve-Path "wrap_bin").Path "clang-cl.exe") -replace '\\', '/')
           $env:PATH = "$llvmBin;$env:PATH"
-          Write-Host "VS=$vs LLVM=$llvmBin"
-          Copy-Item "$llvmBin\clang-cl.exe" "$llvmBin\aarch64-pc-windows-msvc-clang-cl.exe" -Force
-          $ccVer = (& "$llvmBin\aarch64-pc-windows-msvc-clang-cl.exe" --version | Out-String)
-          Write-Host $ccVer
-          if ($ccVer -notmatch "Target:\s*aarch64") { throw "Expected aarch64 target, got: $ccVer" }
+          & $wrapExe --version
 
           $crossLines = @(
             "[binaries]",
-            "c = 'aarch64-pc-windows-msvc-clang-cl'",
-            "cpp = 'aarch64-pc-windows-msvc-clang-cl'",
+            "c = '$wrapExe'",
+            "cpp = '$wrapExe'",
             "ar = 'llvm-lib'",
             "c_ld = 'lld-link'",
             "cpp_ld = 'lld-link'",
