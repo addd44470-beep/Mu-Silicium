@@ -115,11 +115,10 @@ jobs:
 
           New-Item -ItemType Directory -Force -Path out_pkg | Out-Null
           Copy-Item out_wddm\LapisGpuWddm.sys,out_wddm\LapisGpuWddm.inf,out_wddm\LapisGpuWddmTest2020.cer out_pkg\ -Force
-          if ($inf2cat) {
-            & $inf2cat.FullName /driver:out_pkg /os:10_RS5_ARM64 /verbose
-            if ($LASTEXITCODE -eq 0 -and (Test-Path out_pkg\LapisGpuWddm.cat) -and $signtool) {
-              & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint out_pkg\LapisGpuWddm.cat
-            }
+          $catFile = Get-ChildItem out_pkg -Filter "*.cat" -EA SilentlyContinue | Select-Object -First 1
+          if ($catFile -and $signtool) {
+            & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint $catFile.FullName
+            if ($LASTEXITCODE -ne 0) { throw "signtool .cat failed" }
           }
           if (-not (Test-Path out_pkg\LapisGpuWddm.cat)) {
             (Get-Content out_pkg\LapisGpuWddm.inf) -replace '^CatalogFile\s*=.*', '; CatalogFile omitted' | Set-Content out_pkg\LapisGpuWddm.inf -Encoding ascii
