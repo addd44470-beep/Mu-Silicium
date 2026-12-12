@@ -33,8 +33,14 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force -Path wdk_pkgs | Out-Null
-          nuget install Microsoft.Windows.WDK.ARM64 -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+          winget install --id Microsoft.WindowsWDK.10.0.26100 `
+            --silent --accept-package-agreements --accept-source-agreements `
+            --disable-interactivity --custom "/features +"
+          $kitInc = "${env:ProgramFiles(x86)}\Windows Kits\10\Include"
+          $h1 = Get-ChildItem $kitInc -Recurse -Filter "d3d10umddi.h" -EA SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          $h2 = Get-ChildItem $kitInc -Recurse -Filter "d3dkmthk.h"   -EA SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          Write-Host "WDK headers: d3d10umddi=$($h1.FullName) d3dkmthk=$($h2.FullName)"
+          if (-not $h1 -or -not $h2) { throw "WDK install did not place d3d10umddi.h / d3dkmthk.h" }
           python -m pip install --upgrade pip
           python -m pip install meson ninja mako pyyaml
           choco install -y winflexbison3 --no-progress
@@ -62,11 +68,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "wrapper build failed" }
 
           cmd /c "`"$vs\VC\Auxiliary\Build\vcvarsamd64_arm64.bat`" && set" | ForEach-Object { if ($_ -match '^([^=]+)=(.*)$') { Set-Item -Path "Env:$($matches[1])" -Value $matches[2] } }
-          $wdkPkg   = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.WDK.ARM64.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
-          $incWdkUm = ((Get-ChildItem "$wdkPkg\c\Include" -Recurse -Filter "d3d10umddi.h" | Select-Object -First 1).DirectoryName -replace '\\', '/')
-          $incWdkSh = ((Get-ChildItem "$wdkPkg\c\Include" -Recurse -Filter "d3dkmthk.h"   | Select-Object -First 1).DirectoryName -replace '\\', '/')
+          $kitInc   = "${env:ProgramFiles(x86)}\Windows Kits\10\Include"
+          $incWdkUm = (Get-ChildItem $kitInc -Recurse -Filter "d3d10umddi.h" | Sort-Object FullName -Descending | Select-Object -First 1).DirectoryName
+          $incWdkSh = (Get-ChildItem $kitInc -Recurse -Filter "d3dkmthk.h"   | Sort-Object FullName -Descending | Select-Object -First 1).DirectoryName
           if (-not $incWdkUm -or -not $incWdkSh) { throw "WDK d3d10umddi.h / d3dkmthk.h not found" }
           Write-Host "WDK INC um=$incWdkUm sh=$incWdkSh"
+          $env:INCLUDE = "$incWdkUm;$incWdkSh;$env:INCLUDE"
           $wrapExe  = ((Join-Path (Resolve-Path "wrap_bin").Path "clang-cl.exe") -replace '\\', '/')
           $env:PATH = "$llvmBin;$env:PATH"
           & $wrapExe --version
@@ -80,8 +87,8 @@ jobs:
             "cpp_ld = 'lld-link'",
             "",
             "[built-in options]",
-            "c_args = ['-I$incWdkUm', '-I$incWdkSh', '-Wno-error', '-Wno-microsoft-enum-value', '-Wno-gnu-variable-sized-type-not-at-end', '-Wno-unused-function']",
-            "cpp_args = ['-I$incWdkUm', '-I$incWdkSh', '-Wno-error', '-Wno-microsoft-enum-value', '-Wno-gnu-variable-sized-type-not-at-end', '-Wno-unused-function']",
+            "c_args = ['-Wno-error', '-Wno-microsoft-enum-value', '-Wno-gnu-variable-sized-type-not-at-end', '-Wno-unused-function']",
+            "cpp_args = ['-Wno-error', '-Wno-microsoft-enum-value', '-Wno-gnu-variable-sized-type-not-at-end', '-Wno-unused-function']",
             "c_link_args = ['/MACHINE:ARM64', 'gdi32.lib', 'user32.lib', 'advapi32.lib', 'ws2_32.lib']",
             "cpp_link_args = ['/MACHINE:ARM64', 'gdi32.lib', 'user32.lib', 'advapi32.lib', 'ws2_32.lib']",
             "",
