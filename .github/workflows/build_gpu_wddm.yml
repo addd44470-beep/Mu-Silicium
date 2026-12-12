@@ -101,35 +101,40 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           Copy-Item wddm_src\LapisGpuWddm.inf out_wddm\LapisGpuWddm.inf -Force
-          $signtool = @(Get-ChildItem $wdkPkg,$sdkPkg,"C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter "signtool.exe" -EA SilentlyContinue | Where-Object { $_.FullName -match "x64" } | Sort-Object FullName -Descending | Select-Object -First 1)
-          $inf2cat  = @(Get-ChildItem $wdkPkg,"C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter "inf2cat.exe" -EA SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1)
+          $kitsBin = "${env:ProgramFiles(x86)}\Windows Kits\10\bin"
+          $signtool = @(
+            Get-ChildItem $wdkPkg,$sdkPkg,$kitsBin -Recurse -Filter "signtool.exe" -EA SilentlyContinue | Where-Object { $_.FullName -match "x64" } | Sort-Object FullName -Descending
+          ) | Select-Object -First 1
+          $inf2cat = Get-ChildItem $wdkPkg,$kitsBin -Recurse -Filter "inf2cat.exe" -EA SilentlyContinue | Select-Object -First 1
           Write-Host "signtool=$($signtool.FullName) inf2cat=$($inf2cat.FullName)"
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=LapisGpuWddmTest2020" -CertStoreLocation "Cert:\CurrentUser\My" -NotBefore ([datetime]"2020-01-01T00:00:00") -NotAfter ([datetime]"2035-01-01T00:00:00")
           Export-Certificate -Cert $cert -FilePath out_wddm\LapisGpuWddmTest2020.cer | Out-Null
 
-          if ($signtool) {
-            & $signtool.FullName sign /v /fd SHA256 /s My /sha1 $cert.Thumbprint out_wddm\LapisGpuWddm.sys
-            if ($LASTEXITCODE -ne 0) { throw "signtool .sys failed" }
-          } else {
-            Set-AuthenticodeSignature -FilePath out_wddm\LapisGpuWddm.sys -Certificate $cert -HashAlgorithm SHA256 | Out-Null
+          function Sign-File([string]$p) {
+            if ($signtool) { & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint $p; if ($LASTEXITCODE -ne 0) { throw "signtool failed: $p" } }
+            else { Set-AuthenticodeSignature -FilePath $p -Certificate $cert -HashAlgorithm SHA256 | Out-Null }
+            $s = Get-AuthenticodeSignature $p
+            Write-Host "Signed ${p}: Status=$($s.Status) Thumb=$($s.SignerCertificate.Thumbprint)"
+            if (-not $s.SignerCertificate) { throw "Signature missing: $p" }
           }
 
+          Sign-File "out_wddm\LapisGpuWddm.sys"
           New-Item -ItemType Directory -Force -Path out_pkg | Out-Null
-          Copy-Item out_wddm\LapisGpuWddm.sys,out_wddm\LapisGpuWddm.inf,out_wddm\LapisGpuWddmTest2020.cer out_pkg\ -Force
+          Copy-Item out_wddm\LapisGpuWddm.sys,out_wddm\LapisGpuWddm.inf out_pkg\ -Force
           if (-not $inf2cat) { throw "inf2cat.exe not found" }
           & $inf2cat.FullName /driver:out_pkg /os:10_RS5_ARM64 /verbose
-          if ($LASTEXITCODE -ne 0) { throw "inf2cat failed with $LASTEXITCODE" }
+          if ($LASTEXITCODE -ne 0) { throw "inf2cat failed: $LASTEXITCODE" }
           $catFile = Get-ChildItem out_pkg -Filter "*.cat" | Select-Object -First 1
           if (-not $catFile) { throw "No .cat generated" }
-          if ($signtool) {
-            & $signtool.FullName sign /v /fd SHA256 /s My /sha1 $cert.Thumbprint $catFile.FullName
-            if ($LASTEXITCODE -ne 0) { throw "signtool .cat failed" }
-          } else {
-            Set-AuthenticodeSignature -FilePath $catFile.FullName -Certificate $cert -HashAlgorithm SHA256 | Out-Null
-          }
-          $catSig = Get-AuthenticodeSignature $catFile.FullName
-          Write-Host "CAT_SIG=$($catSig.Status) THUMB=$($catSig.SignerCertificate.Thumbprint)"
-          if ($catSig.Status -eq "NotSigned" -or -not $catSig.SignerCertificate) { throw "CAT is still NotSigned!" }
+          Sign-File $catFile.FullName
+          Copy-Item out_wddm\LapisGpuWddmTest2020.cer out_pkg\ -Force
+          & $dumpbin /headers out_pkg\LapisGpuWddm.sys | Select-String -Pattern "machine|subsystem"
+          Get-ChildItem out_pkg
+          if (-not $catFile) { throw "No .cat generated" }
+          Sign-File $catFile.FullName
+          $cs = Get-AuthenticodeSignature $catFile.FullName
+          Write-Host "CAT=$($catFile.Name) Status=$($cs.Status) Thumb=$($cs.SignerCertificate.Thumbprint)"
+          if (-not $cs.SignerCertificate) { throw "Catalog still unsigned!" }
           & $dumpbin /headers out_pkg\LapisGpuWddm.sys | Select-String -Pattern "machine|subsystem"
           Get-AuthenticodeSignature out_pkg\LapisGpuWddm.sys | Format-List Status,SignerCertificate
           Get-ChildItem out_pkg
