@@ -1,0 +1,133 @@
+name: Build LapisPmicProbe ARM64 (SM8650 RO SMEM/IPCC/PMIC_GLINK)
+
+on:
+  push:
+    paths:
+      - 'lapis_pmic_probe.zip'
+      - '.github/workflows/build_pmic_probe.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract LapisPmicProbe source
+        shell: powershell
+        run: |
+          Expand-Archive -Path lapis_pmic_probe.zip -DestinationPath pmic_src -Force
+          Get-ChildItem pmic_src
+
+      - name: Install WDK & SDK ARM64 NuGet packages
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force -Path wdk_pkgs | Out-Null
+          nuget install Microsoft.Windows.SDK.CPP -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+          nuget install Microsoft.Windows.SDK.CPP.arm64 -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+          nuget install Microsoft.Windows.WDK.ARM64 -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+
+      - name: Build LapisPmicProbe.sys + lapis_pmic_probe.exe (ARM64)
+        shell: powershell
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (-not $vsPath) { throw "MSVC ARM64 tools not found" }
+          $vcTools = (Get-ChildItem "$vsPath\VC\Tools\MSVC" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $cl = "$vcTools\bin\Hostx64\arm64\cl.exe"
+          $link = "$vcTools\bin\Hostx64\arm64\link.exe"
+          $dumpbin = "$vcTools\bin\Hostx64\arm64\dumpbin.exe"
+
+          $sdkPkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.SDK.CPP.10.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $sdkArmPkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.SDK.CPP.arm64.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $wdkPkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.WDK.ARM64.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+
+          $incShared = (Get-ChildItem "$sdkPkg\c\Include" -Recurse -Filter "winapifamily.h" | Select-Object -First 1).DirectoryName
+          $incUm     = (Get-ChildItem "$sdkPkg\c\Include" -Recurse -Filter "windows.h"      | Select-Object -First 1).DirectoryName
+          $incUcrt   = (Get-ChildItem "$sdkPkg\c\Include" -Recurse -Filter "stdio.h"        | Select-Object -First 1).DirectoryName
+          $incKm     = (Get-ChildItem "$wdkPkg\c\Include" -Recurse -Filter "ntddk.h"        | Select-Object -First 1).DirectoryName
+          $incKmCrt  = (Get-ChildItem "$wdkPkg\c\Include\*\km\crt" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          if (-not $incKmCrt) { $incKmCrt = $incKm }
+
+          $libKm     = (Get-ChildItem "$wdkPkg\c\Lib" -Recurse -Filter "ntoskrnl.lib" | Where-Object { $_.FullName -match "arm64" } | Select-Object -First 1).DirectoryName
+          $libUm     = (Get-ChildItem "$sdkArmPkg\c" -Recurse -Filter "kernel32.lib" | Select-Object -First 1).DirectoryName
+          $libUcrt   = (Get-ChildItem "$sdkArmPkg\c" -Recurse -Filter "libucrt.lib"  | Select-Object -First 1).DirectoryName
+          $vcArmLib  = "$vcTools\lib\arm64"
+
+          New-Item -ItemType Directory -Force -Path out_pmic | Out-Null
+
+          foreach ($src in @("LapisPmicProbe.c", "lapis_pmic_glink.c")) {
+            $obj = "out_pmic\" + [System.IO.Path]::GetFileNameWithoutExtension($src) + ".obj"
+            & $cl /nologo /c /kernel /Zi /W4 /WX /wd4324 /wd4201 /wd4214 /wd4115 /O2 /Oi /GL `
+              /D "_ARM64_" /D "ARM64" /D "_WIN64" /D "NTDDI_VERSION=0x0A000010" /D "WINVER=0x0A00" /D "_WIN32_WINNT=0x0A00" `
+              /D "POOL_NX_OPTIN=1" /I "$incKmCrt" /I "$incKm" /I "$incShared" /I "$vcTools\include" `
+              /Fo"$obj" "pmic_src\$src"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+          $extraLibs = @()
+          $searchLibs = @(Get-ChildItem "$libKm\*.lib" -ErrorAction SilentlyContinue) + @(Get-ChildItem "$vcArmLib\*.lib" -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(libvcruntime|vcruntime|libcmt|msvcrt|arm64|BufferOverflow)' })
+          foreach ($sym in @("_InterlockedCompareExchange", "__security_push_cookie")) {
+            foreach ($lib in $searchLibs) {
+              if (& $dumpbin /LINKERMEMBER:1 $lib.FullName 2>$null | Select-String -SimpleMatch $sym) {
+                if ($extraLibs -notcontains $lib.FullName) { $extraLibs += $lib.FullName }
+                break
+              }
+            }
+          }
+
+          & $link /nologo /DRIVER /SUBSYSTEM:NATIVE,10.00 /MACHINE:ARM64 /ENTRY:GsDriverEntry /LTCG `
+            /NODEFAULTLIB /INTEGRITYCHECK /OPT:REF /OPT:ICF /LIBPATH:"$libKm" `
+            /OUT:"out_pmic\LapisPmicProbe.sys" out_pmic\LapisPmicProbe.obj out_pmic\lapis_pmic_glink.obj `
+            ntoskrnl.lib hal.lib BufferOverflowFastFailK.lib @extraLibs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & $cl /nologo /c /Zi /W4 /WX /O2 /MT `
+            /D "_ARM64_" /D "ARM64" /D "_WIN64" /D "NTDDI_VERSION=0x0A000010" /D "WINVER=0x0A00" /D "_WIN32_WINNT=0x0A00" `
+            /I "$incUcrt" /I "$incUm" /I "$incShared" /I "$vcTools\include" /I "pmic_src" `
+            /Fo"out_pmic\lapis_pmic_probe_cli.obj" pmic_src\lapis_pmic_probe_cli.c
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & $link /nologo /SUBSYSTEM:CONSOLE /MACHINE:ARM64 `
+            /LIBPATH:"$libUm" /LIBPATH:"$libUcrt" /LIBPATH:"$vcArmLib" `
+            /OUT:"out_pmic\lapis_pmic_probe.exe" out_pmic\lapis_pmic_probe_cli.obj kernel32.lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $signtool = Get-ChildItem $wdkPkg -Recurse -Filter "signtool.exe" | Where-Object { $_.FullName -match "x64" } | Select-Object -First 1
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=LapisPmicProbeTest2020" -CertStoreLocation "Cert:\CurrentUser\My" -NotBefore ([datetime]"2020-01-01T00:00:00") -NotAfter ([datetime]"2035-01-01T00:00:00")
+          Export-Certificate -Cert $cert -FilePath out_pmic\LapisPmicProbeTest2020.cer | Out-Null
+          if ($signtool) {
+            & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint out_pmic\LapisPmicProbe.sys
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed" }
+          } else {
+            Set-AuthenticodeSignature -FilePath out_pmic\LapisPmicProbe.sys -Certificate $cert -HashAlgorithm SHA256 | Out-Null
+          }
+          & $dumpbin /headers out_pmic\LapisPmicProbe.sys | Select-String -Pattern "machine|subsystem"
+          & $dumpbin /headers out_pmic\lapis_pmic_probe.exe | Select-String -Pattern "machine|subsystem"
+          Get-AuthenticodeSignature out_pmic\LapisPmicProbe.sys | Format-List Status,SignerCertificate
+          Get-ChildItem out_pmic
+
+      - name: Upload LapisPmicProbe ARM64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lapis-pmic-probe-arm64
+          path: |
+            out_pmic/LapisPmicProbe.sys
+            out_pmic/LapisPmicProbeTest2020.cer
+            out_pmic/lapis_pmic_probe.exe
+
+      - name: Publish to Release lapis-pmic-probe-v1
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view lapis-pmic-probe-v1 >/dev/null 2>&1; then
+            gh release upload lapis-pmic-probe-v1 out_pmic/LapisPmicProbe.sys out_pmic/LapisPmicProbeTest2020.cer out_pmic/lapis_pmic_probe.exe --clobber
+          else
+            gh release create lapis-pmic-probe-v1 out_pmic/LapisPmicProbe.sys out_pmic/LapisPmicProbeTest2020.cer out_pmic/lapis_pmic_probe.exe \
+              --title "TB520FU (lapis) LapisPmicProbe ARM64 v1" \
+              --notes "SM8650 strictly read-only SMEM/IPCC(0x406000)/PMIC_GLINK battery & USB telemetry probe."
+          fi
