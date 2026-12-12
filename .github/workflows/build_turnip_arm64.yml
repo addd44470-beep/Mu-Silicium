@@ -63,15 +63,17 @@ jobs:
 
           $crossLines = @(
             "[binaries]",
-            "c = ['clang-cl', '--target=aarch64-pc-windows-msvc']",
-            "cpp = ['clang-cl', '--target=aarch64-pc-windows-msvc']",
+            "c = 'clang-cl'",
+            "cpp = 'clang-cl'",
             "ar = 'llvm-lib'",
             "c_ld = 'lld-link'",
             "cpp_ld = 'lld-link'",
             "",
             "[built-in options]",
-            "c_args = ['-Wno-error', '-Wno-microsoft-enum-value', '-Wno-gnu-variable-sized-type-not-at-end', '-Wno-unused-function']",
-            "cpp_args = ['-Wno-error', '-Wno-microsoft-enum-value', '-Wno-gnu-variable-sized-type-not-at-end', '-Wno-unused-function']",
+            "c_args = ['--target=aarch64-pc-windows-msvc', '-Wno-error', '-Wno-microsoft-enum-value', '-Wno-gnu-variable-sized-type-not-at-end', '-Wno-unused-function']",
+            "cpp_args = ['--target=aarch64-pc-windows-msvc', '-Wno-error', '-Wno-microsoft-enum-value', '-Wno-gnu-variable-sized-type-not-at-end', '-Wno-unused-function']",
+            "c_link_args = ['/MACHINE:ARM64']",
+            "cpp_link_args = ['/MACHINE:ARM64']",
             "",
             "[host_machine]",
             "system = 'windows'",
@@ -88,7 +90,7 @@ jobs:
             -Dvulkan-drivers=freedreno -Dfreedreno-kmds=wddm `
             -Dglx=disabled -Degl=disabled -Dgles1=disabled -Dgles2=disabled `
             -Dopengl=false -Dllvm=disabled -Dshader-cache=disabled `
-            -Dzlib=enabled -Dzstd=disabled -Dxmlconfig=disabled -Dexpat=disabled `
+            -Dzlib=enabled -Dzlib:default_library=static -DDirectX-Headers:default_library=static -Dzstd=disabled -Dxmlconfig=disabled -Dexpat=disabled `
             -Dbuild-tests=false
           if ($LASTEXITCODE -ne 0) {
             Get-Content build_arm64\meson-logs\meson-log.txt -Tail 120
@@ -106,6 +108,8 @@ jobs:
             turnip_pkg\test_turnip_compute.c /Fe:out_turnip\test_turnip_compute.exe /link /MACHINE:ARM64 kernel32.lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item turnip_pkg\compute.spv out_turnip\
+          & dumpbin /headers out_turnip\vulkan_freedreno.dll | Select-String -Pattern 'machine'
+          & dumpbin /dependents out_turnip\vulkan_freedreno.dll
           Get-ChildItem out_turnip
 
       - name: Upload Turnip ARM64 artifact
