@@ -129,7 +129,6 @@ jobs:
           & $dumpbin /headers out_pkg\LapisGpuWddm.sys | Select-String -Pattern "machine|subsystem"
           Get-ChildItem out_pkg
           if (-not $catFile) { throw "No .cat generated" }
-          Sign-File $catFile.FullName
           $cs = Get-AuthenticodeSignature $catFile.FullName
           Write-Host "CAT=$($catFile.Name) Status=$($cs.Status) Thumb=$($cs.SignerCertificate.Thumbprint)"
           if (-not $cs.SignerCertificate) { throw "Catalog still unsigned!" }
