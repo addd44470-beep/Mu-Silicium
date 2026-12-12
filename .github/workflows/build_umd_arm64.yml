@@ -1,0 +1,144 @@
+name: Build Lapis UMD ARM64 (Mesa 24.3 d3d10umd + Gallium Freedreno A750)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'lapis_umd_arm64.zip'
+      - '.github/workflows/build_umd_arm64.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-umd-arm64:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract lapis_umd_arm64.zip and fetch Mesa 62f1e49a
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Expand-Archive -Path lapis_umd_arm64.zip -DestinationPath umd_pkg -Force
+          New-Item -ItemType Directory -Force -Path mesa | Out-Null
+          git -C mesa init
+          git -C mesa remote add origin https://gitlab.freedesktop.org/mesa/mesa.git
+          git -C mesa fetch --depth 1 origin 62f1e49a1eb3a408f748725326fe53447887f97d
+          git -C mesa checkout FETCH_HEAD
+          python umd_pkg/apply_umd_patches.py mesa umd_pkg
+
+      - name: Install WDK headers, Meson, Ninja, Mako, PyYAML and WinFlexBison
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path wdk_pkgs | Out-Null
+          nuget install Microsoft.Windows.WDK.ARM64 -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+          python -m pip install --upgrade pip
+          python -m pip install meson ninja mako pyyaml
+          choco install -y winflexbison3 --no-progress
+
+      - name: Build ogpu_d3d10.dll + test_inbox_d3d11.exe (ARM64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $llvmBin = @("$vs\VC\Tools\Llvm\x64\bin", "C:\Program Files\LLVM\bin", "$vs\VC\Tools\Llvm\bin") | Where-Object { Test-Path (Join-Path $_ "clang-cl.exe") } | Select-Object -First 1
+          if (-not $llvmBin) { throw "clang-cl.exe not found" }
+          $env:LAPIS_REAL_CLANG_CL = Join-Path $llvmBin "clang-cl.exe"
+          New-Item -ItemType Directory -Force -Path wrap_bin | Out-Null
+          $wl = @(
+            '#define WIN32_LEAN_AND_MEAN',
+            '#include <windows.h>',
+            'int main(void){WCHAR rp[4096];DWORD rl=GetEnvironmentVariableW(L"LAPIS_REAL_CLANG_CL",rp,4096);if(!rl||rl>=4096)return 120;',
+            'LPCWSTR c=GetCommandLineW();if(*c==L''"''){c++;while(*c&&*c!=L''"'')c++;if(*c==L''"'')c++;}else{while(*c&&*c!=L'' ''&&*c!=L''\t'')c++;}',
+            'const WCHAR*t=L" --target=aarch64-pc-windows-msvc ";WCHAR*b=(WCHAR*)HeapAlloc(GetProcessHeap(),0,((size_t)rl+lstrlenW(t)+lstrlenW(c)+16)*2);',
+            'lstrcpyW(b,L"\"");lstrcatW(b,rp);lstrcatW(b,L"\"");lstrcatW(b,t);lstrcatW(b,c);STARTUPINFOW si={sizeof(si)};PROCESS_INFORMATION pi={0};',
+            'if(!CreateProcessW(rp,b,0,0,1,0,0,0,&si,&pi))return 122;WaitForSingleObject(pi.hProcess,INFINITE);DWORD ec=1;GetExitCodeProcess(pi.hProcess,&ec);return (int)ec;}'
+          )
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) "wrap_bin\wrap.c"), ($wl -join "`n") + "`n")
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && cl /nologo /O2 /Fe:wrap_bin\clang-cl.exe wrap_bin\wrap.c"
+          if ($LASTEXITCODE -ne 0) { throw "wrapper build failed" }
+
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvarsamd64_arm64.bat`" && set" | ForEach-Object { if ($_ -match '^([^=]+)=(.*)$') { Set-Item -Path "Env:$($matches[1])" -Value $matches[2] } }
+          $wdkPkg   = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.WDK.ARM64.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $incWdkUm = ((Get-ChildItem "$wdkPkg\c\Include" -Recurse -Filter "d3d10umddi.h" | Select-Object -First 1).DirectoryName -replace '\\', '/')
+          $incWdkSh = ((Get-ChildItem "$wdkPkg\c\Include" -Recurse -Filter "d3dkmthk.h"   | Select-Object -First 1).DirectoryName -replace '\\', '/')
+          if (-not $incWdkUm -or -not $incWdkSh) { throw "WDK d3d10umddi.h / d3dkmthk.h not found" }
+          Write-Host "WDK INC um=$incWdkUm sh=$incWdkSh"
+          $wrapExe  = ((Join-Path (Resolve-Path "wrap_bin").Path "clang-cl.exe") -replace '\\', '/')
+          $env:PATH = "$llvmBin;$env:PATH"
+          & $wrapExe --version
+
+          $crossLines = @(
+            "[binaries]",
+            "c = '$wrapExe'",
+            "cpp = '$wrapExe'",
+            "ar = 'llvm-lib'",
+            "c_ld = 'lld-link'",
+            "cpp_ld = 'lld-link'",
+            "",
+            "[built-in options]",
+            "c_args = ['-I$incWdkUm', '-I$incWdkSh', '-Wno-error', '-Wno-microsoft-enum-value', '-Wno-gnu-variable-sized-type-not-at-end', '-Wno-unused-function']",
+            "cpp_args = ['-I$incWdkUm', '-I$incWdkSh', '-Wno-error', '-Wno-microsoft-enum-value', '-Wno-gnu-variable-sized-type-not-at-end', '-Wno-unused-function']",
+            "c_link_args = ['/MACHINE:ARM64', 'gdi32.lib', 'user32.lib', 'advapi32.lib', 'ws2_32.lib']",
+            "cpp_link_args = ['/MACHINE:ARM64', 'gdi32.lib', 'user32.lib', 'advapi32.lib', 'ws2_32.lib']",
+            "",
+            "[host_machine]",
+            "system = 'windows'",
+            "cpu_family = 'aarch64'",
+            "cpu = 'aarch64'",
+            "endian = 'little'"
+          )
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) "arm64-clang-cl.ini"), ($crossLines -join "`n") + "`n")
+
+          meson setup build_arm64 mesa `
+            --cross-file arm64-clang-cl.ini `
+            --buildtype=release -Db_vscrt=mt `
+            -Dplatforms=windows -Dgallium-drivers=freedreno -Dgallium-d3d10umd=true `
+            -Dvulkan-drivers= -Dfreedreno-kmds=msm `
+            -Dglx=disabled -Degl=disabled -Dgles1=disabled -Dgles2=disabled `
+            -Dopengl=false -Dllvm=disabled -Dshader-cache=disabled `
+            -Dzlib=enabled -Dzlib:default_library=static -Dzstd=disabled -Dxmlconfig=disabled -Dexpat=disabled `
+            -Dbuild-tests=false
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content build_arm64\meson-logs\meson-log.txt -Tail 120
+            exit $LASTEXITCODE
+          }
+          ninja -C build_arm64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          New-Item -ItemType Directory -Force -Path out_umd | Out-Null
+          $dll = Get-ChildItem build_arm64\src\gallium\targets\d3d10umd -Filter "*.dll" | Select-Object -First 1
+          if (-not $dll) { Get-ChildItem build_arm64\src\gallium\targets\d3d10umd; throw "d3d10umd dll not found" }
+          Write-Host "Built UMD DLL:" $dll.FullName "(" $dll.Length "B)"
+          Copy-Item $dll.FullName out_umd\ogpu_d3d10.dll -Force
+
+          & clang-cl --target=aarch64-pc-windows-msvc /nologo /O2 /MT `
+            umd_pkg\test_inbox_d3d11.c /Fe:out_umd\test_inbox_d3d11.exe /link /MACHINE:ARM64 kernel32.lib dxguid.lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & dumpbin /headers out_umd\ogpu_d3d10.dll | Select-String -Pattern "machine"
+          & dumpbin /exports out_umd\ogpu_d3d10.dll | Select-String -Pattern "OpenAdapter"
+          & dumpbin /dependents out_umd\ogpu_d3d10.dll
+          Get-ChildItem out_umd
+
+      - name: Upload Lapis UMD ARM64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lapis-umd-arm64
+          path: out_umd/*
+
+      - name: Publish to Release lapis-umd-v1
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view lapis-umd-v1 >/dev/null 2>&1; then
+            gh release upload lapis-umd-v1 out_umd/* --clobber
+          else
+            gh release create lapis-umd-v1 out_umd/* \
+              --title "TB520FU (lapis) Mesa 24.3 Gallium Freedreno D3D10/11 UMD ARM64 v1 (Stage 3D)" \
+              --notes "ogpu_d3d10.dll (Mesa 24.3 d3d10umd + Gallium freedreno A750 over D3DKMTEscape) + test_inbox_d3d11.exe"
+          fi
