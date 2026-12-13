@@ -1,0 +1,45 @@
+name: Build Turnip 3D Test (ARM64)
+on:
+  push:
+    paths:
+      - 'turnip_3d_test.zip'
+      - '.github/workflows/build_turnip_3d_test.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build test_turnip_3d.exe (ARM64 /MT)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Expand-Archive -Path turnip_3d_test.zip -DestinationPath src_3d -Force
+          gh repo clone KhronosGroup/Vulkan-Headers vk_hdrs -- --depth 1 --branch v1.3.292
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $vcTools = (Get-ChildItem "$vs\VC\Tools\MSVC" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $sdkVer = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Include" | Sort-Object Name -Descending | Select-Object -First 1).Name
+          $sdkInc = "${env:ProgramFiles(x86)}\Windows Kits\10\Include\$sdkVer"
+          $sdkLib = "${env:ProgramFiles(x86)}\Windows Kits\10\Lib\$sdkVer"
+          $env:INCLUDE = "$vcTools\include;$sdkInc\ucrt;$sdkInc\um;$sdkInc\shared;vk_hdrs\include;src_3d"
+          $env:LIB = "$vcTools\lib\arm64;$sdkLib\ucrt\arm64;$sdkLib\um\arm64"
+          $cl = "$vcTools\bin\Hostx64\arm64\cl.exe"
+          $link = "$vcTools\bin\Hostx64\arm64\link.exe"
+          New-Item -ItemType Directory -Force -Path out_3d | Out-Null
+          & $cl /nologo /O2 /MT /W3 /c /Fo"out_3d\test_turnip_3d.obj" src_3d\test_turnip_3d.c
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $link /nologo /MACHINE:ARM64 /SUBSYSTEM:CONSOLE /OUT:"out_3d\test_turnip_3d.exe" out_3d\test_turnip_3d.obj kernel32.lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Item out_3d\test_turnip_3d.exe | Format-List Name,Length
+      - name: Publish to Release lapis-turnip-3d-v1
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          if (-not (gh release view lapis-turnip-3d-v1 2>$null)) {
+            gh release create lapis-turnip-3d-v1 out_3d\test_turnip_3d.exe --title "Turnip 3D Test ARM64" --notes "Minimal Vulkan 3D Clear+Draw readback test"
+          } else {
+            gh release upload lapis-turnip-3d-v1 out_3d\test_turnip_3d.exe --clobber
+          }
