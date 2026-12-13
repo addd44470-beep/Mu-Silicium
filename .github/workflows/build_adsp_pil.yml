@@ -82,7 +82,7 @@ jobs:
 
           & $link /nologo /DRIVER /SUBSYSTEM:NATIVE,10.00 /MACHINE:ARM64 /ENTRY:GsDriverEntry /LTCG `
             /NODEFAULTLIB /INTEGRITYCHECK /OPT:REF /OPT:ICF /LIBPATH:"$libKm" `
-            /OUT:"out_pil\LapisAdspPil.sys" out_pil\LapisAdspPil.obj out_pil\lapis_smc_arm64.obj `
+            /OUT:"out_pil\LapisAdspPil2.sys" out_pil\LapisAdspPil.obj out_pil\lapis_smc_arm64.obj `
             ntoskrnl.lib hal.lib BufferOverflowFastFailK.lib @extraLibs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -94,19 +94,19 @@ jobs:
 
           & $link /nologo /SUBSYSTEM:CONSOLE /MACHINE:ARM64 `
             /LIBPATH:"$libUm" /LIBPATH:"$libUcrt" /LIBPATH:"$vcArmLib" `
-            /OUT:"out_pil\lapis_adsp_pil.exe" out_pil\lapis_adsp_pil_cli.obj kernel32.lib
+            /OUT:"out_pil\lapis_adsp_pil2.exe" out_pil\lapis_adsp_pil_cli.obj kernel32.lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $signtool = Get-ChildItem $wdkPkg -Recurse -Filter "signtool.exe" | Where-Object { $_.FullName -match "x64" } | Select-Object -First 1
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=LapisAdspPilTest2020" -CertStoreLocation "Cert:\CurrentUser\My" -NotBefore ([datetime]"2020-01-01T00:00:00") -NotAfter ([datetime]"2035-01-01T00:00:00")
           Export-Certificate -Cert $cert -FilePath out_pil\LapisAdspPilTest2020.cer | Out-Null
           if ($signtool) {
-            & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint out_pil\LapisAdspPil.sys
+            & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint out_pil\LapisAdspPil2.sys
             if ($LASTEXITCODE -ne 0) { throw "signtool failed" }
           } else {
-            Set-AuthenticodeSignature -FilePath out_pil\LapisAdspPil.sys -Certificate $cert -HashAlgorithm SHA256 | Out-Null
+            Set-AuthenticodeSignature -FilePath out_pil\LapisAdspPil2.sys -Certificate $cert -HashAlgorithm SHA256 | Out-Null
           }
-          & $dumpbin /headers out_pil\LapisAdspPil.sys | Select-String -Pattern "machine|subsystem"
+          & $dumpbin /headers out_pil\LapisAdspPil2.sys | Select-String -Pattern "machine|subsystem"
           Get-ChildItem out_pil
 
       - name: Upload LapisAdspPil ARM64 artifact
@@ -114,6 +114,6 @@ jobs:
         with:
           name: lapis-adsp-pil-arm64
           path: |
-            out_pil/LapisAdspPil.sys
+            out_pil/LapisAdspPil2.sys
             out_pil/LapisAdspPilTest2020.cer
-            out_pil/lapis_adsp_pil.exe
+            out_pil/lapis_adsp_pil2.exe
