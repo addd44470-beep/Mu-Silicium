@@ -17,7 +17,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           Expand-Archive -Path turnip_3d_test.zip -DestinationPath src_3d -Force
-          gh repo clone KhronosGroup/Vulkan-Headers vk_hdrs -- --depth 1 --branch v1.3.292
+          git clone --depth 1 --branch v1.3.292 https://github.com/KhronosGroup/Vulkan-Headers.git vk_hdrs
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
           $vcTools = (Get-ChildItem "$vs\VC\Tools\MSVC" | Sort-Object Name -Descending | Select-Object -First 1).FullName
           $sdkVer = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Include" | Sort-Object Name -Descending | Select-Object -First 1).Name
