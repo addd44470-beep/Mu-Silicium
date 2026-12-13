@@ -108,7 +108,10 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "inf2cat failed" }
           }
 
-          $signtool = Get-ChildItem $wdkPkg -Recurse -Filter "signtool.exe" | Where-Object { $_.FullName -match "x64" } | Select-Object -First 1
+          $signtool = Get-ChildItem $wdkPkg -Recurse -Filter "signtool.exe" -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "x64" } | Select-Object -First 1
+          if (-not $signtool) {
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter "signtool.exe" -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "x64" } | Select-Object -First 1
+          }
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=LapisBatteryTest2020" -CertStoreLocation "Cert:\CurrentUser\My" -NotBefore ([datetime]"2020-01-01T00:00:00") -NotAfter ([datetime]"2035-01-01T00:00:00")
           Export-Certificate -Cert $cert -FilePath out_batt\LapisBatteryTest2020.cer | Out-Null
           if ($signtool) {
@@ -118,7 +121,16 @@ jobs:
               & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint out_batt\LapisBattery.cat
               if ($LASTEXITCODE -ne 0) { throw "signtool cat failed" }
             }
+          } else {
+            $s1 = Set-AuthenticodeSignature -FilePath out_batt\LapisBattery.sys -Certificate $cert -HashAlgorithm SHA256
+            if (-not $s1.SignerCertificate) { throw "Set-AuthenticodeSignature sys failed" }
+            if (Test-Path out_batt\LapisBattery.cat) {
+              $s2 = Set-AuthenticodeSignature -FilePath out_batt\LapisBattery.cat -Certificate $cert -HashAlgorithm SHA256
+              if (-not $s2.SignerCertificate) { throw "Set-AuthenticodeSignature cat failed" }
+            }
           }
+          if (-not (Get-AuthenticodeSignature out_batt\LapisBattery.sys).SignerCertificate) { throw "LapisBattery.sys unsigned" }
+          if ((Test-Path out_batt\LapisBattery.cat) -and -not (Get-AuthenticodeSignature out_batt\LapisBattery.cat).SignerCertificate) { throw "LapisBattery.cat unsigned" }
           Get-ChildItem out_batt
 
       - name: Upload LapisBattery ARM64 artifact
