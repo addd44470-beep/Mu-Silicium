@@ -1,0 +1,116 @@
+name: Build LapisKb ARM64 Driver
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - 'lapis_kb.zip'
+      - '.github/workflows/build_lapis_kb.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract LapisKb source
+        shell: powershell
+        run: |
+          Expand-Archive -Path lapis_kb.zip -DestinationPath kb_src -Force
+          Get-ChildItem kb_src
+
+      - name: Install WDK & SDK ARM64 NuGet packages
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force -Path wdk_pkgs | Out-Null
+          nuget install Microsoft.Windows.SDK.CPP -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+          nuget install Microsoft.Windows.SDK.CPP.arm64 -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+          nuget install Microsoft.Windows.WDK.ARM64 -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+
+      - name: Build LapisKb.sys and lapis_kb_ctl.exe
+        shell: powershell
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (-not $vsPath) { throw "MSVC ARM64 tools not found" }
+          $vcTools = (Get-ChildItem "$vsPath\VC\Tools\MSVC" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $cl = "$vcTools\bin\Hostx64\arm64\cl.exe"
+          $link = "$vcTools\bin\Hostx64\arm64\link.exe"
+          $dumpbin = "$vcTools\bin\Hostx64\arm64\dumpbin.exe"
+
+          $sdkPkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.SDK.CPP.10.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $sdkArmPkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.SDK.CPP.arm64.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $wdkPkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.WDK.ARM64.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+
+          $incShared = (Get-ChildItem "$sdkPkg\c\Include\*\shared" | Select-Object -First 1).FullName
+          $incUm     = (Get-ChildItem "$sdkPkg\c\Include\*\um"     | Select-Object -First 1).FullName
+          $incUcrt   = (Get-ChildItem "$sdkPkg\c\Include\*\ucrt"   | Select-Object -First 1).FullName
+          $incKm     = (Get-ChildItem "$wdkPkg\c\Include\*\km"     | Select-Object -First 1).FullName
+          $incKmCrt  = (Get-ChildItem "$wdkPkg\c\Include\*\km\crt" | Select-Object -First 1).FullName
+          $incWdf    = (Get-ChildItem "$wdkPkg\c\Include\wdf\kmdf\*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+
+          $libKm     = (Get-ChildItem "$wdkPkg\c\Lib\*\km\arm64"  | Select-Object -First 1).FullName
+          $libWdf    = (Get-ChildItem "$wdkPkg\c\Lib\wdf\kmdf\arm64\*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $libUm     = (Get-ChildItem "$sdkArmPkg\c\Lib\*\um\arm64" | Select-Object -First 1).FullName
+          $libUcrt   = (Get-ChildItem "$sdkArmPkg\c\Lib\*\ucrt\arm64" | Select-Object -First 1).FullName
+
+          New-Item -ItemType Directory -Force -Path out_kb | Out-Null
+
+          # 1. Kernel driver LapisKb.sys
+          & $cl /nologo /c /kernel /Zi /W4 /WX /wd4324 /wd4201 /wd4214 /wd4115 /O2 /Oi /GL `
+            /D "_ARM64_" /D "ARM64" /D "_WIN64" /D "NTDDI_VERSION=0x0A000010" /D "WINVER=0x0A00" /D "_WIN32_WINNT=0x0A00" `
+            /D "KMDF_VERSION_MAJOR=1" /D "KMDF_VERSION_MINOR=33" /D "POOL_NX_OPTIN=1" `
+            /I "$incKmCrt" /I "$incKm" /I "$incShared" /I "$incWdf" /I "$vcTools\include" `
+            /Fo"out_kb\LapisKb.obj" kb_src\LapisKb.c
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $extraLibs = @()
+          $vcArmLib = "$vcTools\lib\arm64"
+          $wantSyms = @("_InterlockedCompareExchange", "__security_push_cookie")
+          $searchLibs = @(Get-ChildItem "$libKm\*.lib" -ErrorAction SilentlyContinue) + @(Get-ChildItem "$vcArmLib\*.lib" -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(libvcruntime|vcruntime|libcmt|msvcrt|arm64|BufferOverflow)' })
+          foreach ($sym in $wantSyms) {
+            foreach ($lib in $searchLibs) {
+              $hit = & $dumpbin /LINKERMEMBER:1 $lib.FullName 2>$null | Select-String -SimpleMatch $sym
+              if ($hit) {
+                if ($extraLibs -notcontains $lib.FullName) { $extraLibs += $lib.FullName }
+                break
+              }
+            }
+          }
+
+          & $link /nologo /DRIVER /SUBSYSTEM:NATIVE,10.00 /MACHINE:ARM64 /ENTRY:FxDriverEntry /LTCG `
+            /NODEFAULTLIB /INTEGRITYCHECK /OPT:REF /OPT:ICF `
+            /LIBPATH:"$libKm" /LIBPATH:"$libWdf" `
+            /OUT:"out_kb\LapisKb.sys" out_kb\LapisKb.obj `
+            ntoskrnl.lib hal.lib wmilib.lib WdfLdr.lib WdfDriverEntry.lib vhfkm.lib BufferOverflowFastFailK.lib @extraLibs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # 2. User-mode CLI lapis_kb_ctl.exe
+          & $cl /nologo /W3 /O2 /D "_ARM64_" /D "ARM64" /D "_WIN64" `
+            /I "$incUm" /I "$incShared" /I "$incUcrt" /I "$vcTools\include" `
+            /Fe"out_kb\lapis_kb_ctl.exe" kb_src\lapis_kb_ctl.c `
+            /link /MACHINE:ARM64 /LIBPATH:"$libUm" /LIBPATH:"$libUcrt" /LIBPATH:"$vcArmLib" kernel32.lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Copy-Item kb_src\LapisKb.inf out_kb\LapisKb.inf -Force
+
+          $inf2cat = Get-ChildItem $wdkPkg -Recurse -Filter "inf2cat.exe" | Select-Object -First 1
+          $signtool = Get-ChildItem $wdkPkg -Recurse -Filter "signtool.exe" | Where-Object { $_.FullName -match "x64" } | Select-Object -First 1
+          if ($inf2cat) { & $inf2cat.FullName /driver:out_kb /os:10_GE_ARM64 }
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=LapisKbTest2020" -CertStoreLocation "Cert:\CurrentUser\My" -NotBefore (Get-Date "2020-01-01") -NotAfter (Get-Date "2035-01-01")
+          Export-Certificate -Cert $cert -FilePath out_kb\LapisKbTest2020.cer | Out-Null
+          if ($signtool) {
+            & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint out_kb\LapisKb.sys
+            if (Test-Path out_kb\LapisKb.cat) {
+              & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint out_kb\LapisKb.cat
+            }
+          }
+          Get-ChildItem out_kb
+
+      - name: Upload LapisKb ARM64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lapis-kb-arm64
+          path: out_kb/*
