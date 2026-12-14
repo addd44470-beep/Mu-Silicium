@@ -91,22 +91,24 @@ jobs:
           & $cl /nologo /W3 /O2 /D "_ARM64_" /D "ARM64" /D "_WIN64" `
             /I "$incUm" /I "$incShared" /I "$incUcrt" /I "$vcTools\include" `
             /Fe"out_kb\lapis_kb_ctl.exe" kb_src\lapis_kb_ctl.c `
-            /link /MACHINE:ARM64 /LIBPATH:"$libUm" /LIBPATH:"$libUcrt" /LIBPATH:"$vcArmLib" kernel32.lib
+            /link /MACHINE:ARM64 /LIBPATH:"$libUm" /LIBPATH:"$libUcrt" /LIBPATH:"$vcArmLib" kernel32.lib setupapi.lib newdev.lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           Copy-Item kb_src\LapisKb.inf out_kb\LapisKb.inf -Force
 
-          $inf2cat = Get-ChildItem $wdkPkg -Recurse -Filter "inf2cat.exe" | Select-Object -First 1
-          $signtool = Get-ChildItem $wdkPkg -Recurse -Filter "signtool.exe" | Where-Object { $_.FullName -match "x64" } | Select-Object -First 1
-          if ($inf2cat) { & $inf2cat.FullName /driver:out_kb /os:10_GE_ARM64 }
+          $inf2cat = Get-ChildItem wdk_pkgs -Recurse -Filter "inf2cat.exe" | Select-Object -First 1
+          $signtool = Get-ChildItem wdk_pkgs -Recurse -Filter "signtool.exe" | Where-Object { $_.FullName -match "x64" } | Select-Object -First 1
+          if (-not $signtool) { $signtool = Get-ChildItem wdk_pkgs -Recurse -Filter "signtool.exe" | Select-Object -First 1 }
+          if (-not $inf2cat) { throw "inf2cat not found" }
+          if (-not $signtool) { throw "signtool not found" }
+          & $inf2cat.FullName /driver:out_kb /os:10_GE_ARM64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=LapisKbTest2020" -CertStoreLocation "Cert:\CurrentUser\My" -NotBefore (Get-Date "2020-01-01") -NotAfter (Get-Date "2035-01-01")
           Export-Certificate -Cert $cert -FilePath out_kb\LapisKbTest2020.cer | Out-Null
-          if ($signtool) {
-            & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint out_kb\LapisKb.sys
-            if (Test-Path out_kb\LapisKb.cat) {
-              & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint out_kb\LapisKb.cat
-            }
-          }
+          & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint out_kb\LapisKb.sys
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint out_kb\lapiskb.cat
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem out_kb
 
       - name: Upload LapisKb ARM64 artifact
