@@ -78,7 +78,7 @@ jobs:
 
           & $link /nologo /DRIVER /SUBSYSTEM:NATIVE,10.00 /MACHINE:ARM64 /ENTRY:GsDriverEntry /LTCG `
             /NODEFAULTLIB /INTEGRITYCHECK /OPT:REF /OPT:ICF /LIBPATH:"$libKm" `
-            /OUT:"out_lapis_bt\LapisBt11.sys" out_lapis_bt\LapisBt.obj `
+            /OUT:"out_lapis_bt\LapisBt12.sys" out_lapis_bt\LapisBt.obj `
             ntoskrnl.lib hal.lib BufferOverflowFastFailK.lib @extraLibs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -108,22 +108,22 @@ jobs:
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=LapisBtTest2020" -CertStoreLocation "Cert:\CurrentUser\My" -NotBefore ([datetime]"2020-01-01T00:00:00") -NotAfter ([datetime]"2035-01-01T00:00:00")
           Export-Certificate -Cert $cert -FilePath out_lapis_bt\LapisBtTest2020.cer | Out-Null
           if ($signtool) {
-            & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint out_lapis_bt\LapisBt11.sys
+            & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint out_lapis_bt\LapisBt12.sys
             if ($LASTEXITCODE -ne 0) { throw "signtool sys failed" }
-            if (Test-Path out_lapis_bt\LapisBt11.cat) {
-              & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint out_lapis_bt\LapisBt11.cat
+            if (Test-Path out_lapis_bt\LapisBt12.cat) {
+              & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint out_lapis_bt\LapisBt12.cat
               if ($LASTEXITCODE -ne 0) { throw "signtool cat failed" }
             }
           } else {
-            $s1 = Set-AuthenticodeSignature -FilePath out_lapis_bt\LapisBt11.sys -Certificate $cert -HashAlgorithm SHA256
+            $s1 = Set-AuthenticodeSignature -FilePath out_lapis_bt\LapisBt12.sys -Certificate $cert -HashAlgorithm SHA256
             if (-not $s1.SignerCertificate) { throw "Set-AuthenticodeSignature sys failed" }
-            if (Test-Path out_lapis_bt\LapisBt11.cat) {
-              $s2 = Set-AuthenticodeSignature -FilePath out_lapis_bt\LapisBt11.cat -Certificate $cert -HashAlgorithm SHA256
+            if (Test-Path out_lapis_bt\LapisBt12.cat) {
+              $s2 = Set-AuthenticodeSignature -FilePath out_lapis_bt\LapisBt12.cat -Certificate $cert -HashAlgorithm SHA256
               if (-not $s2.SignerCertificate) { throw "Set-AuthenticodeSignature cat failed" }
             }
           }
-          if (-not (Get-AuthenticodeSignature out_lapis_bt\LapisBt11.sys).SignerCertificate) { throw "LapisBt11.sys unsigned" }
-          if ((Test-Path out_lapis_bt\LapisBt11.cat) -and -not (Get-AuthenticodeSignature out_lapis_bt\LapisBt11.cat).SignerCertificate) { throw "LapisBt11.cat unsigned" }
+          if (-not (Get-AuthenticodeSignature out_lapis_bt\LapisBt12.sys).SignerCertificate) { throw "LapisBt12.sys unsigned" }
+          if ((Test-Path out_lapis_bt\LapisBt12.cat) -and -not (Get-AuthenticodeSignature out_lapis_bt\LapisBt12.cat).SignerCertificate) { throw "LapisBt12.cat unsigned" }
           Get-ChildItem out_lapis_bt
 
       - name: Upload LapisBt ARM64 artifact
@@ -131,8 +131,8 @@ jobs:
         with:
           name: lapis-bt-arm64
           path: |
-            out_lapis_bt/LapisBt11.sys
+            out_lapis_bt/LapisBt12.sys
             out_lapis_bt/LapisBt.inf
-            out_lapis_bt/LapisBt11.cat
+            out_lapis_bt/LapisBt12.cat
             out_lapis_bt/LapisBtTest2020.cer
             out_lapis_bt/lapis_bt_ctl.exe
