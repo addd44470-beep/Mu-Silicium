@@ -53,8 +53,8 @@ jobs:
 
           $libKm     = (Get-ChildItem "$wdkPkg\c\Lib\*\km\arm64"  | Select-Object -First 1).FullName
           $libWdf    = (Get-ChildItem "$wdkPkg\c\Lib\wdf\kmdf\arm64\*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
-          $libUm     = (Get-ChildItem "$sdkArmPkg\c\Lib\*\um\arm64" | Select-Object -First 1).FullName
-          $libUcrt   = (Get-ChildItem "$sdkArmPkg\c\Lib\*\ucrt\arm64" | Select-Object -First 1).FullName
+          $libUm     = (Get-ChildItem "$sdkArmPkg\c" -Recurse -Filter "kernel32.lib" | Select-Object -First 1).DirectoryName
+          $libUcrt   = (Get-ChildItem "$sdkArmPkg\c" -Recurse -Filter "libucrt.lib"  | Select-Object -First 1).DirectoryName
 
           New-Item -ItemType Directory -Force -Path out_kb | Out-Null
 
