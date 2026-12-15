@@ -63,7 +63,7 @@ jobs:
           & $armasm64 -nologo -o out_batt\lapis_smc_arm64.obj batt_src\lapis_smc_arm64.asm
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          foreach ($src in @("LapisBattery.c", "lapis_batt_glink.c")) {
+          foreach ($src in @("LapisBattery.c", "lapis_batt_glink.c", "lapis_ipcrtr.c")) {
             $obj = "out_batt\" + [System.IO.Path]::GetFileNameWithoutExtension($src) + ".obj"
             & $cl /nologo /c /kernel /Zi /W4 /WX /wd4324 /wd4201 /wd4214 /wd4115 /O2 /Oi /GL `
               /D "_ARM64_" /D "ARM64" /D "_WIN64" /D "NTDDI_VERSION=0x0A000010" /D "WINVER=0x0A00" /D "_WIN32_WINNT=0x0A00" `
@@ -85,7 +85,7 @@ jobs:
 
           & $link /nologo /DRIVER /SUBSYSTEM:NATIVE,10.00 /MACHINE:ARM64 /ENTRY:GsDriverEntry /LTCG `
             /NODEFAULTLIB /INTEGRITYCHECK /OPT:REF /OPT:ICF /LIBPATH:"$libKm" `
-            /OUT:"out_batt\LapisBattery.sys" out_batt\LapisBattery.obj out_batt\lapis_batt_glink.obj out_batt\lapis_smc_arm64.obj `
+            /OUT:"out_batt\LapisBattery.sys" out_batt\LapisBattery.obj out_batt\lapis_batt_glink.obj out_batt\lapis_ipcrtr.obj out_batt\lapis_smc_arm64.obj `
             ntoskrnl.lib hal.lib battc.lib BufferOverflowFastFailK.lib @extraLibs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
