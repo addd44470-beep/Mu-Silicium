@@ -1,0 +1,67 @@
+name: Build Microsoft SYSVAD ARM64 (TabletAudioSample)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main"]
+    paths:
+      - '.github/workflows/build_sysvad_arm64.yml'
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - name: Sparse-checkout Microsoft SYSVAD
+        shell: pwsh
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/microsoft/Windows-driver-samples.git wds
+          cd wds
+          git sparse-checkout set audio/sysvad
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+        with:
+          vs-version: '[17.0,18.0)'
+
+      - name: Install WDK & VSIX
+        shell: pwsh
+        run: |
+          $pat = "C:\Program Files*\Windows Kits\10\build\*\bin\Microsoft.DriverKit.Build.Tasks.17.0.dll"
+          if (-not (Get-ChildItem $pat -ErrorAction SilentlyContinue)) {
+            Invoke-WebRequest -Uri "https://go.microsoft.com/fwlink/?linkid=2272234" -OutFile "$env:TEMP\wdksetup.exe" -UseBasicParsing
+            $p = Start-Process -FilePath "$env:TEMP\wdksetup.exe" -ArgumentList "/quiet","/norestart","/features","+" -Wait -NoNewWindow -PassThru
+            if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+          }
+          $vsw = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsp = & $vsw -products * -requires Microsoft.Component.MSBuild -version "[17.0,18.0)" -property installationPath -latest
+          $vx = Join-Path $vsp "Common7\IDE\VSIXInstaller.exe"
+          foreach ($v in (Get-ChildItem "C:\Program Files*\Windows Kits\10\Vsix\*\WDK.vsix" -Recurse -ErrorAction SilentlyContinue)) {
+            Start-Process -FilePath $vx -ArgumentList "/q",$v.FullName -Wait -NoNewWindow | Out-Null
+          }
+
+      - name: Build SYSVAD ARM64
+        shell: pwsh
+        run: |
+          msbuild "wds\audio\sysvad\TabletAudioSample\TabletAudioSample.vcxproj" /p:Configuration=Release /p:Platform=ARM64 /p:SpectreMitigation=false /p:TreatWarningAsError=false /p:SignMode=Off /p:ApiValidator_Enable=false /p:Inf2CatUseLocalTime=true /m
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package & Test-Sign
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path out_sysvad | Out-Null
+          Get-ChildItem "wds\audio\sysvad\TabletAudioSample\ARM64\Release" -Recurse -Include *.sys,*.inf,*.cat | Copy-Item -Destination out_sysvad -Force
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=LapisSysvadTest2020" -CertStoreLocation "Cert:\CurrentUser\My" -NotBefore ([datetime]"2020-01-01") -NotAfter ([datetime]"2035-01-01")
+          Export-Certificate -Cert $cert -FilePath out_sysvad\LapisSysvadTest2020.cer | Out-Null
+          $st = Get-ChildItem "C:\Program Files*\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          $i2c = Get-ChildItem "C:\Program Files*\Windows Kits\10\bin\*\x86\inf2cat.exe","C:\Program Files*\Windows Kits\10\bin\*\x64\inf2cat.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          if ($i2c) { & $i2c.FullName /driver:"$((Resolve-Path out_sysvad).Path)" /os:10_ARM64 /verbose }
+          foreach ($f in (Get-ChildItem out_sysvad -Include *.sys,*.cat -File)) {
+            & $st.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint $f.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Get-ChildItem out_sysvad
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lapis-sysvad-arm64
+          path: out_sysvad/*
