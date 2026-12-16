@@ -22,6 +22,7 @@ jobs:
         uses: microsoft/setup-msbuild@v2
         with:
           vs-version: '[17.0,18.0)'
+          msbuild-architecture: x64
 
       - name: Install WDK & VSIX
         shell: pwsh
@@ -42,7 +43,10 @@ jobs:
       - name: Build SYSVAD ARM64
         shell: pwsh
         run: |
-          msbuild "wds\audio\sysvad\TabletAudioSample\TabletAudioSample.vcxproj" /p:Configuration=Release /p:Platform=ARM64 /p:SpectreMitigation=false /p:TreatWarningAsError=false /p:SignMode=Off /p:ApiValidator_Enable=false /p:Inf2CatUseLocalTime=true /m
+          $commonProps = @("/p:Configuration=Release", "/p:Platform=ARM64", "/p:SpectreMitigation=false", "/p:TreatWarningAsError=false", "/p:SignMode=Off", "/p:ApiValidator_Enable=false", "/p:Inf2CatUseLocalTime=true", "/p:EnableInf2Cat=false", "/p:RunInfVerif=false", "/m")
+          msbuild "wds\audio\sysvad\EndpointsCommon\EndpointsCommon.vcxproj" @commonProps
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          msbuild "wds\audio\sysvad\TabletAudioSample\TabletAudioSample.vcxproj" @commonProps
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package & Test-Sign
