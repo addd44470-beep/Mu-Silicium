@@ -39,6 +39,7 @@ jobs:
           $cl = "$vcTools\bin\Hostx64\arm64\cl.exe"
           $link = "$vcTools\bin\Hostx64\arm64\link.exe"
           $dumpbin = "$vcTools\bin\Hostx64\arm64\dumpbin.exe"
+          $armasm64 = "$vcTools\bin\Hostx64\arm64\armasm64.exe"
 
           $sdkPkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.SDK.CPP.10.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
           $sdkArmPkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.SDK.CPP.arm64.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
@@ -64,6 +65,9 @@ jobs:
             /Fo"out_aud\LapisAudioProbe.obj" aud_src\LapisAudioProbe.c
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+          & $armasm64 -nologo -o out_aud\lapis_smc_arm64.obj aud_src\lapis_smc_arm64.asm
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
           $extraLibs = @()
           $searchLibs = @(Get-ChildItem "$libKm\*.lib" -ErrorAction SilentlyContinue) + @(Get-ChildItem "$vcArmLib\*.lib" -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(libvcruntime|vcruntime|libcmt|msvcrt|arm64|BufferOverflow)' })
           foreach ($sym in @("_InterlockedCompareExchange", "__security_push_cookie")) {
@@ -77,7 +81,7 @@ jobs:
 
           & $link /nologo /DRIVER /SUBSYSTEM:NATIVE,10.00 /MACHINE:ARM64 /ENTRY:GsDriverEntry /LTCG `
             /NODEFAULTLIB /INTEGRITYCHECK /OPT:REF /OPT:ICF /LIBPATH:"$libKm" `
-            /OUT:"out_aud\LapisAudioProbe.sys" out_aud\LapisAudioProbe.obj `
+            /OUT:"out_aud\LapisAudioProbe.sys" out_aud\LapisAudioProbe.obj out_aud\lapis_smc_arm64.obj `
             ntoskrnl.lib hal.lib BufferOverflowFastFailK.lib @extraLibs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
