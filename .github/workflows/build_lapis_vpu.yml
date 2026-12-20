@@ -64,8 +64,14 @@ jobs:
 
           & $cl /nologo /c /kernel /Zi /W4 /WX /wd4324 /wd4201 /wd4214 /wd4115 /O2 /Oi /GL `
             /D "_ARM64_" /D "ARM64" /D "_WIN64" /D "NTDDI_VERSION=0x0A000010" /D "WINVER=0x0A00" /D "_WIN32_WINNT=0x0A00" `
-            /D "POOL_NX_OPTIN=1" /I "$incKmCrt" /I "$incKm" /I "$incShared" /I "$vcTools\include" `
+            /D "POOL_NX_OPTIN=1" /I "$incKmCrt" /I "$incKm" /I "$incShared" /I "$vcTools\include" /I "vpu_src" `
             /Fo"out_vpu\LapisVpu.obj" vpu_src\LapisVpu.c
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & $cl /nologo /c /kernel /Zi /W4 /WX /wd4324 /wd4201 /wd4214 /wd4115 /O2 /Oi /GL `
+            /D "_ARM64_" /D "ARM64" /D "_WIN64" /D "NTDDI_VERSION=0x0A000010" /D "WINVER=0x0A00" /D "_WIN32_WINNT=0x0A00" `
+            /D "POOL_NX_OPTIN=1" /I "$incKmCrt" /I "$incKm" /I "$incShared" /I "$vcTools\include" /I "vpu_src" `
+            /Fo"out_vpu\lapis_vpu_hfi_gen2.obj" vpu_src\lapis_vpu_hfi_gen2.c
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $extraLibs = @()
@@ -81,7 +87,7 @@ jobs:
 
           & $link /nologo /DRIVER /SUBSYSTEM:NATIVE,10.00 /MACHINE:ARM64 /ENTRY:GsDriverEntry /LTCG `
             /NODEFAULTLIB /INTEGRITYCHECK /OPT:REF /OPT:ICF /LIBPATH:"$libKm" `
-            /OUT:"out_vpu\LapisVpu.sys" out_vpu\LapisVpu.obj out_vpu\lapis_smc_arm64.obj `
+            /OUT:"out_vpu\LapisVpu.sys" out_vpu\LapisVpu.obj out_vpu\lapis_vpu_hfi_gen2.obj out_vpu\lapis_smc_arm64.obj `
             ntoskrnl.lib hal.lib BufferOverflowFastFailK.lib @extraLibs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
