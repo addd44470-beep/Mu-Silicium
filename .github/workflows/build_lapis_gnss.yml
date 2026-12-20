@@ -110,7 +110,8 @@ jobs:
             $bld = [BitConverter]::ToUInt32($dllBytes, $i + 24)
             $fc  = [BitConverter]::ToUInt32($dllBytes, $i + 28)
             if ($sz -eq 0x58 -and $maj -eq 2 -and $min -eq 35 -and $bld -eq 0 -and $fc -eq 287) {
-              Write-Host ("Patching WDF_BIND_INFO @ 0x{0:X}: 2.35(287) -> 2.15(257)" -f $i)
+              Write-Host ("Patching WDF_BIND_INFO @ 0x{0:X}: Size=0x58->0x30, 2.35(287)->2.15(257)" -f $i)
+              [Array]::Copy([BitConverter]::GetBytes([UInt32]0x30), 0, $dllBytes, $i, 4)
               [Array]::Copy([BitConverter]::GetBytes([UInt32]15), 0, $dllBytes, $i + 20, 4)
               [Array]::Copy([BitConverter]::GetBytes([UInt32]257), 0, $dllBytes, $i + 28, 4)
               $patched++
@@ -136,7 +137,7 @@ jobs:
           $utcDate = (Get-Date).ToUniversalTime().ToString("MM/dd/yyyy")
           $infText = Get-Content gnss_src\LapisGnss.inf -Raw
           $infText = $infText -replace "UmdfLibraryVersion=.*", "UmdfLibraryVersion=2.15.0"
-          $infText = $infText -replace "DriverVer=.*", "DriverVer=$utcDate,1.0.0.2"
+          $infText = $infText -replace "DriverVer=.*", "DriverVer=$utcDate,1.0.0.3"
           [System.IO.File]::WriteAllText((Resolve-Path "out_gnss").Path + "\LapisGnss.inf", $infText, (New-Object System.Text.UTF8Encoding($false)))
 
           Copy-Item gnss_src\install_lapis_gnss.ps1 out_gnss\install_lapis_gnss.ps1 -Force
