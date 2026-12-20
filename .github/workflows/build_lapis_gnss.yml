@@ -58,20 +58,15 @@ jobs:
           $libUcrt = (Get-ChildItem "$sdkArmPkg\c" -Recurse -Filter "libucrt.lib"  | Select-Object -First 1).DirectoryName
           $libWdkUm = (Get-ChildItem "$wdkPkg\c\Lib" -Recurse -Filter "ntdll.lib" -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "arm64" } | Select-Object -First 1)
 
-          Write-Host "UMDF include: $($incUmdfDir.FullName)"
-          Write-Host "UMDF lib:     $($libUmdfDir.FullName)"
-          Get-ChildItem $libUmdfDir.FullName | Select-Object Name
           $gnssHdr = Get-ChildItem wdk_pkgs -Recurse -Filter "gnssdriver.h" | Select-Object -First 1
-          Write-Host "gnssdriver.h: $($gnssHdr.FullName)"
           if (-not $gnssHdr) { throw "gnssdriver.h not found in SDK/WDK NuGet packages" }
           $incGnss = $gnssHdr.DirectoryName
 
-          # Parse UMDF version (e.g. 2.33)
           $umdfVerName = $incUmdfDir.Name
           $parts = $umdfVerName.Split('.')
           $umdfMaj = $parts[0]
           $umdfMin = $parts[1]
-          Write-Host "Detected UMDF version: $umdfMaj.$umdfMin"
+          Write-Host "Detected WDK UMDF headers/stub version: $umdfMaj.$umdfMin"
 
           New-Item -ItemType Directory -Force -Path out_gnss | Out-Null
 
@@ -87,24 +82,14 @@ jobs:
             /Fo"out_gnss\LapisGnss.obj" gnss_src\LapisGnss.c
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          # Inspect WdfDriverStubUm.lib for entry point symbols
           $stubLib = Join-Path $libUmdfDir.FullName "WdfDriverStubUm.lib"
-          if (-not (Test-Path $stubLib)) { throw "Missing $stubLib" }
-          $stubSyms = & $dumpbin /LINKERMEMBER:1 $stubLib | Select-String -Pattern "FxDriverEntryUm|WdfVersion"
-          Write-Host "WdfDriverStubUm key symbols:"
-          $stubSyms | Select-Object -First 15 | Out-Host
+          Write-Host "=== WdfDriverStubUm symbols matching Bind/Version ==="
+          & $dumpbin /LINKERMEMBER:1 $stubLib | Select-String -Pattern "WdfBind|WdfVersion|WdfStruct|WdfFunctions|WdfClient" | Select-Object -First 30 | Out-Host
 
           $libPaths = @("/LIBPATH:$($libUmdfDir.FullName)", "/LIBPATH:$libUm", "/LIBPATH:$libUcrt", "/LIBPATH:$vcArmLib")
           if ($libWdkUm) { $libPaths += "/LIBPATH:$($libWdkUm.DirectoryName)" }
 
-          $extraWdfLibs = @()
-          foreach ($cand in @("WdfLdr.lib", "WdfDriverStubUm.lib")) {
-            if (Test-Path (Join-Path $libUmdfDir.FullName $cand)) {
-              $extraWdfLibs += $cand
-            }
-          }
-
-          $linkLibs = $extraWdfLibs + @("kernel32.lib", "user32.lib", "advapi32.lib", "ntdll.lib", "libcmt.lib", "libvcruntime.lib", "libucrt.lib")
+          $linkLibs = @("WdfDriverStubUm.lib", "kernel32.lib", "user32.lib", "advapi32.lib", "ntdll.lib", "libcmt.lib", "libvcruntime.lib", "libucrt.lib")
           & $link /nologo /DLL /SUBSYSTEM:WINDOWS,10.00 /MACHINE:ARM64 /OPT:REF /OPT:ICF /DEBUG /PDB:"out_gnss\LapisGnss.pdb" `
             /EXPORT:FxDriverEntryUm `
             @libPaths `
@@ -112,6 +97,29 @@ jobs:
             @linkLibs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+          # Re-target WDF_BIND_INFO from 2.35 (287, rejected by Build 26300 WUDFx02000 Event 10117)
+          # to UMDF 2.15 (FuncCount=257). All 15 WDF DDIs used by LapisGnss.c have identical
+          # function table indices (<=174) across UMDF 2.15..2.35.
+          $dllPath = (Resolve-Path "out_gnss\LapisGnss.dll").Path
+          $dllBytes = [System.IO.File]::ReadAllBytes($dllPath)
+          $patched = 0
+          for ($i = 0; $i -lt $dllBytes.Length - 32; $i += 4) {
+            $sz  = [BitConverter]::ToUInt32($dllBytes, $i)
+            $maj = [BitConverter]::ToUInt32($dllBytes, $i + 16)
+            $min = [BitConverter]::ToUInt32($dllBytes, $i + 20)
+            $bld = [BitConverter]::ToUInt32($dllBytes, $i + 24)
+            $fc  = [BitConverter]::ToUInt32($dllBytes, $i + 28)
+            if ($sz -eq 0x58 -and $maj -eq 2 -and $min -eq 35 -and $bld -eq 0 -and $fc -eq 287) {
+              Write-Host ("Patching WDF_BIND_INFO @ 0x{0:X}: 2.35(287) -> 2.15(257)" -f $i)
+              [Array]::Copy([BitConverter]::GetBytes([UInt32]15), 0, $dllBytes, $i + 20, 4)
+              [Array]::Copy([BitConverter]::GetBytes([UInt32]257), 0, $dllBytes, $i + 28, 4)
+              $patched++
+            }
+          }
+          if ($patched -ne 1) { throw "Expected exactly 1 WDF_BIND_INFO patch site, got $patched" }
+          [System.IO.File]::WriteAllBytes($dllPath, $dllBytes)
+
+          # Recompute PE checksum? signtool updates it automatically when signing!
           Write-Host "=== LapisGnss.dll EXPORTS ==="
           & $dumpbin /EXPORTS out_gnss\LapisGnss.dll | Out-Host
 
@@ -124,9 +132,11 @@ jobs:
             ws2_32.lib setupapi.lib kernel32.lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          # Patch INF UMDF library version if needed
+          # Set INF to UMDF 2.15.0 and current UTC DriverVer
+          $utcDate = (Get-Date).ToUniversalTime().ToString("MM/dd/yyyy")
           $infText = Get-Content gnss_src\LapisGnss.inf -Raw
-          $infText = $infText -replace "UmdfLibraryVersion=.*", "UmdfLibraryVersion=$umdfMaj.$umdfMin.0"
+          $infText = $infText -replace "UmdfLibraryVersion=.*", "UmdfLibraryVersion=2.15.0"
+          $infText = $infText -replace "DriverVer=.*", "DriverVer=$utcDate,1.0.0.2"
           [System.IO.File]::WriteAllText((Resolve-Path "out_gnss").Path + "\LapisGnss.inf", $infText, (New-Object System.Text.UTF8Encoding($false)))
 
           Copy-Item gnss_src\install_lapis_gnss.ps1 out_gnss\install_lapis_gnss.ps1 -Force
