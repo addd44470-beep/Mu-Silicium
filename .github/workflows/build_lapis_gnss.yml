@@ -1,0 +1,160 @@
+name: Build LapisGnss UMDF2 ARM64 Driver
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - 'lapis_gnss.zip'
+      - '.github/workflows/build_lapis_gnss.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract LapisGnss source
+        shell: powershell
+        run: |
+          Expand-Archive -Path lapis_gnss.zip -DestinationPath gnss_src -Force
+          Get-ChildItem gnss_src
+
+      - name: Install WDK & SDK ARM64 NuGet packages
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force -Path wdk_pkgs | Out-Null
+          nuget install Microsoft.Windows.SDK.CPP -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+          nuget install Microsoft.Windows.SDK.CPP.arm64 -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+          nuget install Microsoft.Windows.WDK.ARM64 -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+
+      - name: Build LapisGnss.dll (UMDF2) and lapis_nmea_bridge.exe
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (-not $vsPath) { throw "MSVC ARM64 tools not found" }
+          $vcTools = (Get-ChildItem "$vsPath\VC\Tools\MSVC" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $cl = "$vcTools\bin\Hostx64\arm64\cl.exe"
+          $link = "$vcTools\bin\Hostx64\arm64\link.exe"
+          $dumpbin = "$vcTools\bin\Hostx64\arm64\dumpbin.exe"
+          $vcArmLib = "$vcTools\lib\arm64"
+
+          $sdkPkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.SDK.CPP.10.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $sdkArmPkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.SDK.CPP.arm64.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $wdkPkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.WDK.ARM64.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+
+          $incShared = (Get-ChildItem "$sdkPkg\c\Include\*\shared" | Select-Object -First 1).FullName
+          $incUm     = (Get-ChildItem "$sdkPkg\c\Include\*\um"     | Select-Object -First 1).FullName
+          $incUcrt   = (Get-ChildItem "$sdkPkg\c\Include\*\ucrt"   | Select-Object -First 1).FullName
+          $incWdkShared = (Get-ChildItem "$wdkPkg\c\Include\*\shared" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          $incWdkUm     = (Get-ChildItem "$wdkPkg\c\Include\*\um" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          $incUmdfDir   = (Get-ChildItem "$wdkPkg\c\Include\wdf\umdf\*" | Sort-Object Name -Descending | Select-Object -First 1)
+          $libUmdfDir   = (Get-ChildItem "$wdkPkg\c\Lib\wdf\umdf\arm64\*" | Sort-Object Name -Descending | Select-Object -First 1)
+
+          $libUm   = (Get-ChildItem "$sdkArmPkg\c" -Recurse -Filter "kernel32.lib" | Select-Object -First 1).DirectoryName
+          $libUcrt = (Get-ChildItem "$sdkArmPkg\c" -Recurse -Filter "libucrt.lib"  | Select-Object -First 1).DirectoryName
+          $libWdkUm = (Get-ChildItem "$wdkPkg\c\Lib" -Recurse -Filter "ntdll.lib" -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "arm64" } | Select-Object -First 1)
+
+          Write-Host "UMDF include: $($incUmdfDir.FullName)"
+          Write-Host "UMDF lib:     $($libUmdfDir.FullName)"
+          Get-ChildItem $libUmdfDir.FullName | Select-Object Name
+          $gnssHdr = Get-ChildItem wdk_pkgs -Recurse -Filter "gnssdriver.h" | Select-Object -First 1
+          Write-Host "gnssdriver.h: $($gnssHdr.FullName)"
+          if (-not $gnssHdr) { throw "gnssdriver.h not found in SDK/WDK NuGet packages" }
+          $incGnss = $gnssHdr.DirectoryName
+
+          # Parse UMDF version (e.g. 2.33)
+          $umdfVerName = $incUmdfDir.Name
+          $parts = $umdfVerName.Split('.')
+          $umdfMaj = $parts[0]
+          $umdfMin = $parts[1]
+          Write-Host "Detected UMDF version: $umdfMaj.$umdfMin"
+
+          New-Item -ItemType Directory -Force -Path out_gnss | Out-Null
+
+          $incArgs = @("/I", $incUmdfDir.FullName, "/I", $incGnss, "/I", $incUm, "/I", $incShared, "/I", $incUcrt, "/I", "$vcTools\include")
+          if ($incWdkUm)     { $incArgs += @("/I", $incWdkUm) }
+          if ($incWdkShared) { $incArgs += @("/I", $incWdkShared) }
+
+          & $cl /nologo /c /W3 /O2 /MT /Zi `
+            /D "_ARM64_" /D "ARM64" /D "_WIN64" /D "WIN32_LEAN_AND_MEAN" `
+            /D "NTDDI_VERSION=0x0A000010" /D "WINVER=0x0A00" /D "_WIN32_WINNT=0x0A00" `
+            /D "UMDF_VERSION_MAJOR=$umdfMaj" /D "UMDF_VERSION_MINOR=$umdfMin" `
+            @incArgs `
+            /Fo"out_gnss\LapisGnss.obj" gnss_src\LapisGnss.c
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # Inspect WdfDriverStubUm.lib for entry point symbols
+          $stubLib = Join-Path $libUmdfDir.FullName "WdfDriverStubUm.lib"
+          if (-not (Test-Path $stubLib)) { throw "Missing $stubLib" }
+          $stubSyms = & $dumpbin /LINKERMEMBER:1 $stubLib | Select-String -Pattern "FxDriverEntryUm|WdfVersion"
+          Write-Host "WdfDriverStubUm key symbols:"
+          $stubSyms | Select-Object -First 15 | Out-Host
+
+          $libPaths = @("/LIBPATH:$($libUmdfDir.FullName)", "/LIBPATH:$libUm", "/LIBPATH:$libUcrt", "/LIBPATH:$vcArmLib")
+          if ($libWdkUm) { $libPaths += "/LIBPATH:$($libWdkUm.DirectoryName)" }
+
+          $extraWdfLibs = @()
+          foreach ($cand in @("WdfLdr.lib", "WdfDriverStubUm.lib")) {
+            if (Test-Path (Join-Path $libUmdfDir.FullName $cand)) {
+              $extraWdfLibs += $cand
+            }
+          }
+
+          $linkLibs = $extraWdfLibs + @("kernel32.lib", "user32.lib", "advapi32.lib", "ntdll.lib", "libcmt.lib", "libvcruntime.lib", "libucrt.lib")
+          & $link /nologo /DLL /SUBSYSTEM:WINDOWS,10.00 /MACHINE:ARM64 /OPT:REF /OPT:ICF /DEBUG /PDB:"out_gnss\LapisGnss.pdb" `
+            /EXPORT:FxDriverEntryUm `
+            @libPaths `
+            /OUT:"out_gnss\LapisGnss.dll" out_gnss\LapisGnss.obj `
+            @linkLibs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Write-Host "=== LapisGnss.dll EXPORTS ==="
+          & $dumpbin /EXPORTS out_gnss\LapisGnss.dll | Out-Host
+
+          # Build lapis_nmea_bridge.exe
+          & $cl /nologo /W3 /O2 /MT `
+            /D "_ARM64_" /D "ARM64" /D "_WIN64" `
+            /I "$incUm" /I "$incShared" /I "$incUcrt" /I "$vcTools\include" `
+            /Fe"out_gnss\lapis_nmea_bridge.exe" gnss_src\lapis_nmea_bridge.c `
+            /link /MACHINE:ARM64 /LIBPATH:"$libUm" /LIBPATH:"$libUcrt" /LIBPATH:"$vcArmLib" `
+            ws2_32.lib setupapi.lib kernel32.lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # Patch INF UMDF library version if needed
+          $infText = Get-Content gnss_src\LapisGnss.inf -Raw
+          $infText = $infText -replace "UmdfLibraryVersion=.*", "UmdfLibraryVersion=$umdfMaj.$umdfMin.0"
+          [System.IO.File]::WriteAllText((Resolve-Path "out_gnss").Path + "\LapisGnss.inf", $infText, (New-Object System.Text.UTF8Encoding($false)))
+
+          Copy-Item gnss_src\install_lapis_gnss.ps1 out_gnss\install_lapis_gnss.ps1 -Force
+
+          $inf2cat = Get-ChildItem wdk_pkgs -Recurse -Filter "inf2cat.exe" | Select-Object -First 1
+          $signtool = Get-ChildItem wdk_pkgs -Recurse -Filter "signtool.exe" | Where-Object { $_.FullName -match "x64" } | Select-Object -First 1
+          if (-not $signtool) { $signtool = Get-ChildItem wdk_pkgs -Recurse -Filter "signtool.exe" | Select-Object -First 1 }
+          if (-not $inf2cat) { throw "inf2cat not found" }
+          if (-not $signtool) { throw "signtool not found" }
+
+          & $inf2cat.FullName /driver:out_gnss /os:10_GE_ARM64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=LapisGnssTest2020" -CertStoreLocation "Cert:\CurrentUser\My" -NotBefore (Get-Date "2020-01-01") -NotAfter (Get-Date "2035-01-01")
+          Export-Certificate -Cert $cert -FilePath out_gnss\LapisGnssTest2020.cer | Out-Null
+
+          & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint out_gnss\LapisGnss.dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint out_gnss\lapis_nmea_bridge.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cat = Get-ChildItem out_gnss -Filter "*.cat" | Select-Object -First 1
+          & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint $cat.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Get-ChildItem out_gnss
+
+      - name: Upload LapisGnss ARM64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lapis-gnss-arm64
+          path: out_gnss/*
