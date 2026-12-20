@@ -102,6 +102,18 @@ jobs:
             /OUT:"out_vpu\lapis_vpu_ctl.exe" out_vpu\lapis_vpu_ctl.obj kernel32.lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+          & $cl /nologo /c /Zi /W4 /WX /O2 /MT /EHsc `
+            /D "_ARM64_" /D "ARM64" /D "_WIN64" /D "NTDDI_VERSION=0x0A000010" /D "WINVER=0x0A00" /D "_WIN32_WINNT=0x0A00" `
+            /I "$incUcrt" /I "$incUm" /I "$incShared" /I "$vcTools\include" /I "vpu_src" `
+            /Fo"out_vpu\LapisVpuMft.obj" vpu_src\LapisVpuMft.cpp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & $link /nologo /DLL /MACHINE:ARM64 /DEF:vpu_src\LapisVpuMft.def `
+            /LIBPATH:"$libUm" /LIBPATH:"$libUcrt" /LIBPATH:"$vcArmLib" `
+            /OUT:"out_vpu\LapisVpuMft.dll" out_vpu\LapisVpuMft.obj `
+            kernel32.lib advapi32.lib ole32.lib mfplat.lib mfuuid.lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
           $signtool = Get-ChildItem wdk_pkgs -Recurse -Filter "signtool.exe" | Where-Object { $_.FullName -match "x64" } | Select-Object -First 1
           if (-not $signtool) { $signtool = Get-ChildItem wdk_pkgs -Recurse -Filter "signtool.exe" | Select-Object -First 1 }
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=LapisVpuTest2020" -CertStoreLocation "Cert:\CurrentUser\My" -NotBefore ([datetime]"2020-01-01T00:00:00") -NotAfter ([datetime]"2035-01-01T00:00:00")
@@ -118,3 +130,4 @@ jobs:
             out_vpu/LapisVpu.sys
             out_vpu/LapisVpuTest2020.cer
             out_vpu/lapis_vpu_ctl.exe
+            out_vpu/LapisVpuMft.dll
