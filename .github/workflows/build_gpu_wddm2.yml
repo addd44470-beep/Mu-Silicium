@@ -55,7 +55,7 @@ jobs:
           Write-Host "LIB km=$libKm"
           New-Item -ItemType Directory -Force -Path out_wddm2 | Out-Null
 
-          $strictSrcs = @("lapis_hw_helpers.c", "lapis_smmu_pt.c", "lapis_gmu_hfi.c", "lapis_cp_zap.c", "lapis_a750_hw.c", "wddm2_mmu.c", "log.c")
+          $strictSrcs = @("lapis_hw_helpers.c", "lapis_smmu_pt.c", "lapis_gmu_hfi.c", "lapis_cp_zap.c", "lapis_a750_hw.c", "wddm2_mmu.c", "wddm2_cp.c", "log.c")
           $refSrcs    = @("ddi.c", "disp.c", "eng.c", "msm.c")
           $objs = @()
 
