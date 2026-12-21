@@ -122,6 +122,21 @@ jobs:
           & $signtool.FullName sign /v /fd SHA256 /s My /sha1 $cert.Thumbprint $catFile.FullName
           if ($LASTEXITCODE -ne 0) { throw "signtool .cat failed ($LASTEXITCODE)" }
           & $dumpbin /headers out_pkg\LapisGpuWddm2.sys | Select-String -Pattern "machine|subsystem"
+
+          # Build user-mode ARM64 diagnostic CLI (lapis_wddm2_diag.exe)
+          $sdkUmInc = (Get-ChildItem "$sdkPkg\c\Include" -Recurse -Filter "windows.h" | Select-Object -First 1).DirectoryName
+          $sdkUcrtInc = (Get-ChildItem "$sdkPkg\c\Include" -Recurse -Filter "stdio.h" | Select-Object -First 1).DirectoryName
+          $sdkUmLib = (Get-ChildItem "wdk_pkgs" -Recurse -Filter "kernel32.lib" | Where-Object { $_.FullName -match "arm64" } | Select-Object -First 1).DirectoryName
+          $sdkUcrtLib = (Get-ChildItem "wdk_pkgs" -Recurse -Filter "libucrt.lib" | Where-Object { $_.FullName -match "arm64" } | Select-Object -First 1).DirectoryName
+          & $cl /nologo /c /MT /O2 /W3 /D "_ARM64_" /D "ARM64" /D "_WIN64" `
+            /I "$sdkUmInc" /I "$sdkUcrtInc" /I "$incShared" /I "$vcTools\include" `
+            /Fo"out_wddm2\lapis_wddm2_diag.obj" "wddm2_src\lapis_wddm2_diag.c"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $link /nologo /SUBSYSTEM:CONSOLE /MACHINE:ARM64 /OPT:REF /OPT:ICF `
+            /LIBPATH:"$sdkUmLib" /LIBPATH:"$sdkUcrtLib" /LIBPATH:"$vcArmLib" `
+            /OUT:"out_pkg\lapis_wddm2_diag.exe" "out_wddm2\lapis_wddm2_diag.obj" kernel32.lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $dumpbin /headers out_pkg\lapis_wddm2_diag.exe | Select-String -Pattern "machine|subsystem"
           Get-ChildItem out_pkg
 
       - name: Upload LapisGpuWddm2 ARM64 artifact
