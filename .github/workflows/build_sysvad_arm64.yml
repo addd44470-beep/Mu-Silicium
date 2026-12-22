@@ -264,8 +264,8 @@ jobs:
               g_LapisMicRd = rd + srcFrames * 4u;
           }
           '@
-          MustReplace "wds\audio\sysvad\EndpointsCommon\minwavertstream.cpp" "CMiniportWaveRTStream::~CMiniportWaveRTStream" ($streamDecl + "`r`nCMiniportWaveRTStream::~CMiniportWaveRTStream")
-          MustReplace "wds\audio\sysvad\EndpointsCommon\minwavertstream.cpp" "    DPF_ENTER((`"[CMiniportWaveRTStream::~CMiniportWaveRTStream]`"));" "    if (m_bLapisMicCounted) { InterlockedDecrement(&g_LapisMicActive); m_bLapisMicCounted = FALSE; }`r`n    DPF_ENTER((`"[CMiniportWaveRTStream::~CMiniportWaveRTStream]`"));"
+          MustReplace "wds\audio\sysvad\EndpointsCommon\minwavertstream.cpp" "#pragma code_seg(`"PAGE`")`r`nCMiniportWaveRTStream::~CMiniportWaveRTStream" ("#pragma code_seg()`r`n" + $streamDecl + "`r`n#pragma code_seg(`"PAGE`")`r`nCMiniportWaveRTStream::~CMiniportWaveRTStream")
+          MustReplace "wds\audio\sysvad\EndpointsCommon\minwavertstream.cpp" "    PAGED_CODE();`r`n    if (NULL != m_pMiniport)" "    PAGED_CODE();`r`n    if (m_bLapisMicCounted) { InterlockedDecrement(&g_LapisMicActive); m_bLapisMicCounted = FALSE; }`r`n    if (NULL != m_pMiniport)"
           MustReplace "wds\audio\sysvad\EndpointsCommon\minwavertstream.cpp" "        case KSSTATE_STOP:" "        case KSSTATE_STOP:`r`n            if (m_bLapisMicCounted) { InterlockedDecrement(&g_LapisMicActive); m_bLapisMicCounted = FALSE; }"
           MustReplace "wds\audio\sysvad\EndpointsCommon\minwavertstream.cpp" "        case KSSTATE_PAUSE:" "        case KSSTATE_PAUSE:`r`n            if (m_bLapisMicCounted) { InterlockedDecrement(&g_LapisMicActive); m_bLapisMicCounted = FALSE; }"
           MustReplace "wds\audio\sysvad\EndpointsCommon\minwavertstream.cpp" "        case KSSTATE_RUN:" "        case KSSTATE_RUN:`r`n            if (m_bCapture && !m_bLapisMicCounted) { InterlockedIncrement(&g_LapisMicActive); m_bLapisMicCounted = TRUE; if (m_pWfExt) { g_LapisMicLastSr = m_pWfExt->Format.nSamplesPerSec; g_LapisMicLastCh = m_pWfExt->Format.nChannels; g_LapisMicLastBps = m_pWfExt->Format.wBitsPerSample; } }"
