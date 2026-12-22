@@ -130,8 +130,8 @@ jobs:
             gh release upload lapis-v21 out_imgs/*.img --clobber
           else
             gh release create lapis-v21 out_imgs/*.img \
-              --title "TB520FU (lapis) UEFI v21 - No Boot Menu (timeout=0, skip spurious SCAN_UP)" \
-              --notes "v20 gpupnp baseline with PcdPlatformBootTimeOut=0 and EnterBootManager() returning FALSE to prevent spurious ButtonsDxe SCAN_UP events from trapping boot inside the UEFI Boot Manager GUI menu. Fallback: lapis-v20."
+              --title "TB520FU (lapis) UEFI v21b - No Boot Menu (timeout=1, skip spurious SCAN_UP)" \
+              --notes "v20 gpupnp baseline with PcdPlatformBootTimeOut=1 (allows BDS settle wait) and EnterBootManager() returning FALSE to prevent spurious ButtonsDxe SCAN_UP events from trapping boot inside the UEFI Boot Manager GUI menu. Fallback: lapis-v20."
           fi
       - name: Upload bundle
         if: success()
