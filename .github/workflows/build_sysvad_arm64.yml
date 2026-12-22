@@ -18,6 +18,260 @@ jobs:
           cd wds
           git sparse-checkout set audio/sysvad
 
+      - name: Patch SYSVAD for LapisMicIn ring buffer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function MustReplace($path, $old, $new) {
+            $txt = Get-Content -Raw -Path $path
+            if (-not $txt.Contains($old)) { throw "Pattern not found in $path : $old" }
+            $txt = $txt.Replace($old, $new)
+            [System.IO.File]::WriteAllText((Resolve-Path $path).Path, $txt, (New-Object System.Text.UTF8Encoding($false)))
+          }
+
+          # 1. adapter.cpp: add NonPagedPoolNx 256KB ring buffer + \Device\LapisMicIn control device + IOCTL dispatch
+          $adapterCode = @'
+
+          // === LapisMicIn Ring Buffer Bridge ===
+          #define LAPIS_MIC_RING_SIZE 0x40000u
+          #define LAPIS_MIC_RING_MASK (LAPIS_MIC_RING_SIZE - 1u)
+          #define IOCTL_LAPIS_MIC_WRITE  CTL_CODE(0x8005, 0x801, METHOD_BUFFERED, FILE_ANY_ACCESS)
+          #define IOCTL_LAPIS_MIC_STATUS CTL_CODE(0x8005, 0x802, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+          extern "C" {
+              PUCHAR g_LapisMicRing = NULL;
+              volatile ULONG g_LapisMicWr = 0;
+              volatile ULONG g_LapisMicRd = 0;
+              volatile LONG g_LapisMicActive = 0;
+              volatile ULONG g_LapisMicLastSr = 48000;
+              volatile ULONG g_LapisMicLastCh = 2;
+              volatile ULONG g_LapisMicLastBps = 16;
+          }
+          static PDEVICE_OBJECT g_LapisMicDevObj = NULL;
+          static PDRIVER_DISPATCH g_LapisOrigCreate = NULL;
+          static PDRIVER_DISPATCH g_LapisOrigClose = NULL;
+          static PDRIVER_DISPATCH g_LapisOrigDevCtrl = NULL;
+
+          #pragma code_seg()
+          static NTSTATUS LapisMicDispatch(_In_ PDEVICE_OBJECT DevObj, _Inout_ PIRP Irp)
+          {
+              PIO_STACK_LOCATION sp = IoGetCurrentIrpStackLocation(Irp);
+              if (DevObj != g_LapisMicDevObj)
+              {
+                  if (sp->MajorFunction == IRP_MJ_CREATE && g_LapisOrigCreate) return g_LapisOrigCreate(DevObj, Irp);
+                  if (sp->MajorFunction == IRP_MJ_CLOSE && g_LapisOrigClose) return g_LapisOrigClose(DevObj, Irp);
+                  if (sp->MajorFunction == IRP_MJ_DEVICE_CONTROL && g_LapisOrigDevCtrl) return g_LapisOrigDevCtrl(DevObj, Irp);
+                  Irp->IoStatus.Status = STATUS_INVALID_DEVICE_REQUEST;
+                  Irp->IoStatus.Information = 0;
+                  IoCompleteRequest(Irp, IO_NO_INCREMENT);
+                  return STATUS_INVALID_DEVICE_REQUEST;
+              }
+              NTSTATUS st = STATUS_SUCCESS;
+              ULONG_PTR info = 0;
+              if (sp->MajorFunction == IRP_MJ_DEVICE_CONTROL)
+              {
+                  ULONG code = sp->Parameters.DeviceIoControl.IoControlCode;
+                  ULONG inLen = sp->Parameters.DeviceIoControl.InputBufferLength;
+                  ULONG outLen = sp->Parameters.DeviceIoControl.OutputBufferLength;
+                  PUCHAR buf = (PUCHAR)Irp->AssociatedIrp.SystemBuffer;
+                  if (code == IOCTL_LAPIS_MIC_WRITE)
+                  {
+                      if (g_LapisMicRing && buf && inLen > 0)
+                      {
+                          ULONG n = (inLen > LAPIS_MIC_RING_SIZE) ? LAPIS_MIC_RING_SIZE : inLen;
+                          ULONG wr = g_LapisMicWr;
+                          ULONG rd = g_LapisMicRd;
+                          if ((wr - rd) + n > LAPIS_MIC_RING_SIZE)
+                          {
+                              g_LapisMicRd = wr + n - LAPIS_MIC_RING_SIZE;
+                          }
+                          ULONG pos = wr & LAPIS_MIC_RING_MASK;
+                          ULONG c1 = min(n, LAPIS_MIC_RING_SIZE - pos);
+                          RtlCopyMemory(g_LapisMicRing + pos, buf, c1);
+                          if (n > c1) RtlCopyMemory(g_LapisMicRing, buf + c1, n - c1);
+                          KeMemoryBarrier();
+                          g_LapisMicWr = wr + n;
+                      }
+                      if (buf && outLen >= 16)
+                      {
+                          PULONG o = (PULONG)buf;
+                          o[0] = (ULONG)g_LapisMicActive;
+                          o[1] = g_LapisMicLastSr;
+                          o[2] = g_LapisMicLastCh;
+                          o[3] = g_LapisMicLastBps;
+                          info = 16;
+                      }
+                  }
+                  else if (code == IOCTL_LAPIS_MIC_STATUS)
+                  {
+                      if (buf && outLen >= 16)
+                      {
+                          PULONG o = (PULONG)buf;
+                          o[0] = (ULONG)g_LapisMicActive;
+                          o[1] = g_LapisMicLastSr;
+                          o[2] = g_LapisMicLastCh;
+                          o[3] = g_LapisMicLastBps;
+                          info = 16;
+                      }
+                  }
+                  else
+                  {
+                      st = STATUS_INVALID_DEVICE_REQUEST;
+                  }
+              }
+              Irp->IoStatus.Status = st;
+              Irp->IoStatus.Information = info;
+              IoCompleteRequest(Irp, IO_NO_INCREMENT);
+              return st;
+          }
+          // === End LapisMicIn ===
+          '@
+
+          MustReplace "wds\audio\sysvad\adapter.cpp" "fnPcDriverUnload gPCDriverUnloadRoutine = NULL;" ("fnPcDriverUnload gPCDriverUnloadRoutine = NULL;`r`n" + $adapterCode)
+
+          $initHook = @'
+              gPCDriverUnloadRoutine = DriverObject->DriverUnload;
+              DriverObject->DriverUnload = DriverUnload;
+
+              g_LapisMicRing = (PUCHAR)ExAllocatePool2(POOL_FLAG_NON_PAGED, LAPIS_MIC_RING_SIZE, 'cMpL');
+              if (g_LapisMicRing != NULL)
+              {
+                  RtlZeroMemory(g_LapisMicRing, LAPIS_MIC_RING_SIZE);
+                  UNICODE_STRING devName, symName;
+                  RtlInitUnicodeString(&devName, L"\\Device\\LapisMicIn");
+                  RtlInitUnicodeString(&symName, L"\\DosDevices\\LapisMicIn");
+                  if (NT_SUCCESS(IoCreateDevice(DriverObject, 0, &devName, FILE_DEVICE_UNKNOWN, FILE_DEVICE_SECURE_OPEN, FALSE, &g_LapisMicDevObj)))
+                  {
+                      g_LapisMicDevObj->Flags |= DO_BUFFERED_IO;
+                      g_LapisMicDevObj->Flags &= ~DO_DEVICE_INITIALIZING;
+                      IoCreateSymbolicLink(&symName, &devName);
+                      g_LapisOrigCreate = DriverObject->MajorFunction[IRP_MJ_CREATE];
+                      g_LapisOrigClose = DriverObject->MajorFunction[IRP_MJ_CLOSE];
+                      g_LapisOrigDevCtrl = DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL];
+                      DriverObject->MajorFunction[IRP_MJ_CREATE] = LapisMicDispatch;
+                      DriverObject->MajorFunction[IRP_MJ_CLOSE] = LapisMicDispatch;
+                      DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = LapisMicDispatch;
+                  }
+              }
+          '@
+          MustReplace "wds\audio\sysvad\adapter.cpp" "    gPCDriverUnloadRoutine = DriverObject->DriverUnload;`r`n    DriverObject->DriverUnload = DriverUnload;" $initHook
+
+          $unloadHook = @'
+              if (g_LapisMicDevObj != NULL)
+              {
+                  UNICODE_STRING symName;
+                  RtlInitUnicodeString(&symName, L"\\DosDevices\\LapisMicIn");
+                  IoDeleteSymbolicLink(&symName);
+                  IoDeleteDevice(g_LapisMicDevObj);
+                  g_LapisMicDevObj = NULL;
+              }
+              if (g_LapisMicRing != NULL)
+              {
+                  ExFreePoolWithTag(g_LapisMicRing, 'cMpL');
+                  g_LapisMicRing = NULL;
+              }
+
+              if (gPCDriverUnloadRoutine != NULL)
+          '@
+          MustReplace "wds\audio\sysvad\adapter.cpp" "    if (gPCDriverUnloadRoutine != NULL)" $unloadHook
+
+          # 2. minwavertstream.h: add m_bLapisMicCounted member
+          MustReplace "wds\audio\sysvad\EndpointsCommon\minwavertstream.h" "    BOOLEAN                     m_bCapture;" "    BOOLEAN                     m_bCapture;`r`n    BOOLEAN                     m_bLapisMicCounted;"
+
+          # 3. minwavertstream.cpp: externs + active stream tracking + ring buffer reader in WriteBytes
+          $streamDecl = @'
+          #define LAPIS_MIC_RING_SIZE 0x40000u
+          #define LAPIS_MIC_RING_MASK (LAPIS_MIC_RING_SIZE - 1u)
+          extern "C" {
+              extern PUCHAR g_LapisMicRing;
+              extern volatile ULONG g_LapisMicWr;
+              extern volatile ULONG g_LapisMicRd;
+              extern volatile LONG g_LapisMicActive;
+              extern volatile ULONG g_LapisMicLastSr;
+              extern volatile ULONG g_LapisMicLastCh;
+              extern volatile ULONG g_LapisMicLastBps;
+          }
+
+          #pragma code_seg()
+          static VOID LapisMicFillBuffer(_Out_writes_bytes_(bytes) PUCHAR dst, _In_ ULONG bytes, _In_opt_ PWAVEFORMATEXTENSIBLE wf)
+          {
+              if (g_LapisMicRing == NULL || bytes == 0) { if (bytes > 0) RtlZeroMemory(dst, bytes); return; }
+              ULONG sr = (wf && wf->Format.nSamplesPerSec >= 8000) ? wf->Format.nSamplesPerSec : 48000;
+              ULONG ch = (wf && wf->Format.nChannels >= 1) ? wf->Format.nChannels : 2;
+              ULONG bps = (wf && wf->Format.wBitsPerSample >= 8) ? wf->Format.wBitsPerSample : 16;
+              ULONG bytesPerSamp = bps / 8;
+              ULONG frameBytes = bytesPerSamp * ch;
+              if (frameBytes == 0) { RtlZeroMemory(dst, bytes); return; }
+              ULONG outFrames = bytes / frameBytes;
+              if (outFrames == 0) { RtlZeroMemory(dst, bytes); return; }
+              ULONG srcFrames = (sr == 48000) ? outFrames : (ULONG)(((ULONGLONG)outFrames * 48000ULL + (sr / 2)) / sr);
+              if (srcFrames == 0) srcFrames = 1;
+
+              ULONG wr = g_LapisMicWr;
+              KeMemoryBarrier();
+              ULONG rd = g_LapisMicRd;
+              ULONG availFrames = (wr - rd) / 4u;
+              if (availFrames < srcFrames)
+              {
+                  RtlZeroMemory(dst, bytes);
+                  return;
+              }
+              if (availFrames > 9600u)
+              {
+                  rd = wr - (2400u * 4u);
+              }
+
+              PUCHAR p = dst;
+              for (ULONG i = 0; i < outFrames; i++)
+              {
+                  ULONG si = (sr == 48000) ? i : (ULONG)(((ULONGLONG)i * 48000ULL) / sr);
+                  if (si >= srcFrames) si = srcFrames - 1;
+                  ULONG pos = (rd + si * 4u) & LAPIS_MIC_RING_MASK;
+                  SHORT sL = (SHORT)((USHORT)g_LapisMicRing[pos] | ((USHORT)g_LapisMicRing[(pos + 1u) & LAPIS_MIC_RING_MASK] << 8));
+                  SHORT sR = (SHORT)((USHORT)g_LapisMicRing[(pos + 2u) & LAPIS_MIC_RING_MASK] | ((USHORT)g_LapisMicRing[(pos + 3u) & LAPIS_MIC_RING_MASK] << 8));
+                  for (ULONG c = 0; c < ch; c++)
+                  {
+                      SHORT v = (ch == 1) ? (SHORT)(((LONG)sL + (LONG)sR) >> 1) : (((c & 1u) == 0u) ? sL : sR);
+                      if (bps == 16)
+                      {
+                          p[0] = (UCHAR)(v & 0xFF);
+                          p[1] = (UCHAR)((v >> 8) & 0xFF);
+                          p += 2;
+                      }
+                      else if (bps == 24)
+                      {
+                          p[0] = 0;
+                          p[1] = (UCHAR)(v & 0xFF);
+                          p[2] = (UCHAR)((v >> 8) & 0xFF);
+                          p += 3;
+                      }
+                      else if (bps == 32)
+                      {
+                          LONG v32 = ((LONG)v) << 16;
+                          p[0] = (UCHAR)(v32 & 0xFF);
+                          p[1] = (UCHAR)((v32 >> 8) & 0xFF);
+                          p[2] = (UCHAR)((v32 >> 16) & 0xFF);
+                          p[3] = (UCHAR)((v32 >> 24) & 0xFF);
+                          p += 4;
+                      }
+                      else
+                      {
+                          RtlZeroMemory(p, bytesPerSamp);
+                          p += bytesPerSamp;
+                      }
+                  }
+              }
+              g_LapisMicRd = rd + srcFrames * 4u;
+          }
+          '@
+          MustReplace "wds\audio\sysvad\EndpointsCommon\minwavertstream.cpp" "CMiniportWaveRTStream::~CMiniportWaveRTStream" ($streamDecl + "`r`nCMiniportWaveRTStream::~CMiniportWaveRTStream")
+          MustReplace "wds\audio\sysvad\EndpointsCommon\minwavertstream.cpp" "    DPF_ENTER((`"[CMiniportWaveRTStream::~CMiniportWaveRTStream]`"));" "    if (m_bLapisMicCounted) { InterlockedDecrement(&g_LapisMicActive); m_bLapisMicCounted = FALSE; }`r`n    DPF_ENTER((`"[CMiniportWaveRTStream::~CMiniportWaveRTStream]`"));"
+          MustReplace "wds\audio\sysvad\EndpointsCommon\minwavertstream.cpp" "        case KSSTATE_STOP:" "        case KSSTATE_STOP:`r`n            if (m_bLapisMicCounted) { InterlockedDecrement(&g_LapisMicActive); m_bLapisMicCounted = FALSE; }"
+          MustReplace "wds\audio\sysvad\EndpointsCommon\minwavertstream.cpp" "        case KSSTATE_PAUSE:" "        case KSSTATE_PAUSE:`r`n            if (m_bLapisMicCounted) { InterlockedDecrement(&g_LapisMicActive); m_bLapisMicCounted = FALSE; }"
+          MustReplace "wds\audio\sysvad\EndpointsCommon\minwavertstream.cpp" "        case KSSTATE_RUN:" "        case KSSTATE_RUN:`r`n            if (m_bCapture && !m_bLapisMicCounted) { InterlockedIncrement(&g_LapisMicActive); m_bLapisMicCounted = TRUE; if (m_pWfExt) { g_LapisMicLastSr = m_pWfExt->Format.nSamplesPerSec; g_LapisMicLastCh = m_pWfExt->Format.nChannels; g_LapisMicLastBps = m_pWfExt->Format.wBitsPerSample; } }"
+          MustReplace "wds\audio\sysvad\EndpointsCommon\minwavertstream.cpp" "            m_ToneGenerator.GenerateSine(m_pDmaBuffer + bufferOffset, runWrite);" "            LapisMicFillBuffer(m_pDmaBuffer + bufferOffset, runWrite, m_pWfExt);"
+          Write-Host "SYSVAD LapisMicIn patch applied cleanly!"
+
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v2
         with:
