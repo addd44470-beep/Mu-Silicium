@@ -134,6 +134,6 @@ UnregisterKeyCallback ()
 BOOLEAN
 EnterBootManager ()
 {
-  // Pass Boot Manager Flag
-  return mEnterBootManager;
+  // Disabled to prevent spurious ButtonsDxe SCAN_UP events from opening UEFI Boot Manager
+  return FALSE;
 }
