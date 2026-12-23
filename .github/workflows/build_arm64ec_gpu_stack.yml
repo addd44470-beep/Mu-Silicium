@@ -44,6 +44,7 @@ jobs:
           python3 turnip-overlay/patch_mesa_turnip_win32.py mesa-src turnip-overlay
           python3 -c "p='mesa-src/src/freedreno/common/freedreno_common.h'; s=open(p).read(); s=s.replace('#ifdef __cplusplus\n', '#ifdef __cplusplus\n#include <type_traits>\n', 1).replace('typename std::underlying_type_t<E>', 'std::underlying_type_t<E>'); open(p,'w').write(s)"
           python3 -c "p='mesa-src/src/util/detect_arch.h'; s=open(p).read(); s=s.replace('#if defined(__x86_64__)', '#if defined(_M_ARM64EC)\n#define DETECT_ARCH_AARCH64 1\n#elif defined(__x86_64__)', 1); open(p,'w').write(s)"
+          python3 -c "p='mesa-src/src/util/blake3/blake3_impl.h'; s=open(p).read(); s=s.replace('defined(__x86_64__)', '(!defined(_M_ARM64EC) && defined(__x86_64__))').replace('defined(_M_X64)', '(!defined(_M_ARM64EC) && defined(_M_X64))'); open(p,'w').write(s)"
           sed -i 's/with_sse41 = true/with_sse41 = false/g' mesa-src/meson.build
 
       - name: Configure & Build Turnip ARM64EC (vulkan_freedreno_arm64ec.dll)
