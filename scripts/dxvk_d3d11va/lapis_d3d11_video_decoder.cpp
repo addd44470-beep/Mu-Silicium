@@ -532,7 +532,7 @@ namespace dxvk {
   HRESULT D3D11VideoDecoder::EndFrame(D3D11ImmediateContext* pImmCtx) {
     std::lock_guard<std::mutex> lock(m_mutex);
 
-    if (m_vpuHandle == INVALID_HANDLE_VALUE || !m_streamOn || !m_currentView)
+    if (m_vpuHandle == INVALID_HANDLE_VALUE || !m_streamOn || m_currentView == nullptr)
       return E_UNEXPECTED;
 
     if (m_subPicParamsSize < sizeof(lapis_va::LapisDXVA_PicParams_H264)
