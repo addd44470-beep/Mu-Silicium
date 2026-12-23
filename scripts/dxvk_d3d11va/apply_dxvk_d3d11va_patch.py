@@ -83,25 +83,15 @@ def main() -> None:
         tex = f.read()
     tex = replace_once(
         tex,
-        "    if (m_desc.BindFlags & D3D11_BIND_UNORDERED_ACCESS) {\n"
-        "      imageInfo.usage  |= VK_IMAGE_USAGE_STORAGE_BIT;\n"
-        "      imageInfo.stages |= pDevice->GetEnabledShaderStages();\n"
-        "      imageInfo.access |= VK_ACCESS_SHADER_READ_BIT\n"
-        "                       |  VK_ACCESS_SHADER_WRITE_BIT;\n"
-        "    }\n",
-        "    if (m_desc.BindFlags & D3D11_BIND_UNORDERED_ACCESS) {\n"
-        "      imageInfo.usage  |= VK_IMAGE_USAGE_STORAGE_BIT;\n"
-        "      imageInfo.stages |= pDevice->GetEnabledShaderStages();\n"
-        "      imageInfo.access |= VK_ACCESS_SHADER_READ_BIT\n"
-        "                       |  VK_ACCESS_SHADER_WRITE_BIT;\n"
-        "    }\n\n"
+        "    // Multi-plane formats need views to be created with color formats, and\n",
         "    if (m_desc.BindFlags & D3D11_BIND_DECODER) {\n"
         "      imageInfo.usage  |= VK_IMAGE_USAGE_TRANSFER_DST_BIT\n"
         "                       |  VK_IMAGE_USAGE_TRANSFER_SRC_BIT;\n"
         "      imageInfo.stages |= VK_PIPELINE_STAGE_TRANSFER_BIT;\n"
         "      imageInfo.access |= VK_ACCESS_TRANSFER_WRITE_BIT\n"
         "                       |  VK_ACCESS_TRANSFER_READ_BIT;\n"
-        "    }\n",
+        "    }\n\n"
+        "    // Multi-plane formats need views to be created with color formats, and\n",
         "d3d11_texture.cpp D3D11_BIND_DECODER",
     )
     with open(tex_path, "w", encoding="utf-8") as f:
