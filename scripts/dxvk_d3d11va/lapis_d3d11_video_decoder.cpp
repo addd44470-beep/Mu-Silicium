@@ -449,7 +449,6 @@ namespace dxvk {
       cSlice     = slice,
       cW         = copyW,
       cH         = copyH,
-      cUvH       = uvH,
       cUvOffset  = VkDeviceSize(ySize),
       cDstFmt    = dstFmt
     ] (DxvkContext* ctx) {
@@ -461,9 +460,11 @@ namespace dxvk {
         cDstImage, yLayer, zero, { cW, cH, 1 },
         cStaging, 0, cW, cW * cH, cDstFmt);
 
+      // DxvkContext::copyImageBufferData divides extent by plane->blockSize ({2,2} for UV),
+      // so pass full luma image dimensions { cW, cH, 1 } for both planes.
       ctx->copyBufferToImage(
-        cDstImage, uvLayer, zero, { cW / 2u, cUvH, 1 },
-        cStaging, cUvOffset, cW, cW * cUvH, cDstFmt);
+        cDstImage, uvLayer, zero, { cW, cH, 1 },
+        cStaging, cUvOffset, 0, 0, cDstFmt);
     });
   }
 

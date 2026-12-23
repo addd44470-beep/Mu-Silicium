@@ -501,16 +501,22 @@ int main(int argc, char** argv) {
             const uint8_t* pY  = static_cast<const uint8_t*>(mapped.pData);
             const uint8_t* pUv = pY + size_t(mapped.RowPitch) * height;
             size_t nzY = 0, nzUv = 0;
-            uint64_t hashY = 0, hashUv = 0;
+            uint64_t hashY = 14695981039346656037ULL, hashUv = 14695981039346656037ULL;
             for (UINT r = 0; r < height; ++r) {
                 const uint8_t* row = pY + size_t(r) * mapped.RowPitch;
                 for (UINT x = 0; x < width; ++x) if (row[x]) ++nzY;
-                if (r == 0 || r == height / 2) hashY ^= Fnv1a(row, width);
+                if (r == 0 || r == height / 2 || r == height - 1) {
+                    hashY ^= Fnv1a(row, width) + uint64_t(r) * 0x9e3779b97f4a7c15ULL;
+                    hashY *= 1099511628211ULL;
+                }
             }
             for (UINT r = 0; r < height / 2; ++r) {
                 const uint8_t* row = pUv + size_t(r) * mapped.RowPitch;
                 for (UINT x = 0; x < width; ++x) if (row[x]) ++nzUv;
-                if (r == 0 || r == height / 4) hashUv ^= Fnv1a(row, width);
+                if (r == 0 || r == height / 4 || r == height / 2 - 1) {
+                    hashUv ^= Fnv1a(row, width) + uint64_t(r) * 0x9e3779b97f4a7c15ULL;
+                    hashUv *= 1099511628211ULL;
+                }
             }
             if (nzY > 0 && nzUv > 0)
                 ++nonZeroFrames;
