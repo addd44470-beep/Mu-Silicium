@@ -1,0 +1,170 @@
+name: Build Zink OpenGL 4.6 & DXVK D3D11 ARM64 (TB520FU Turnip)
+
+on:
+  push:
+    paths:
+      - '.github/workflows/build_zink_dxvk_arm64.yml'
+  workflow_dispatch:
+
+jobs:
+  build-zink-opengl-arm64:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build flex bison glslang-tools \
+            python3-pip python3-mako python3-yaml python3-packaging \
+            xz-utils curl git
+          python3 -m pip install --break-system-packages --upgrade meson
+
+      - name: Install llvm-mingw (aarch64-w64-mingw32 UCRT)
+        run: |
+          TAG="20241217"
+          TAR="llvm-mingw-${TAG}-ucrt-ubuntu-20.04-x86_64.tar.xz"
+          curl -fSL -o "${TAR}" "https://github.com/mstorsjo/llvm-mingw/releases/download/${TAG}/${TAR}"
+          tar -xf "${TAR}" -C /opt
+          mv "/opt/llvm-mingw-${TAG}-ucrt-ubuntu-20.04-x86_64" /opt/llvm-mingw
+          echo "/opt/llvm-mingw/bin" >> "$GITHUB_PATH"
+
+      - name: Clone Mesa 24.3.4 & Vulkan-Headers + Vulkan-Loader import lib
+        run: |
+          git clone --depth 1 --branch mesa-24.3.4 https://gitlab.freedesktop.org/mesa/mesa.git mesa-src
+          # Patch mesa-src/src/gallium/targets/wgl/meson.build or any minor mingw quirks if needed
+          cat << EOF > cross-arm64-mingw.txt
+          [binaries]
+          c = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-clang'
+          cpp = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-clang++'
+          ar = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-ar'
+          strip = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-strip'
+          windres = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-windres'
+          dlltool = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-dlltool'
+
+          [built-in options]
+          c_args = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00']
+          cpp_args = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00']
+          c_link_args = ['-static-libgcc', '-Wl,-Bstatic', '-lpthread', '-Wl,-Bdynamic', '-Wl,--kill-at']
+          cpp_link_args = ['-static-libgcc', '-static-libstdc++', '-Wl,-Bstatic', '-lpthread', '-Wl,-Bdynamic', '-Wl,--kill-at']
+
+          [host_machine]
+          system = 'windows'
+          cpu_family = 'aarch64'
+          cpu = 'aarch64'
+          endian = 'little'
+          EOF
+
+      - name: Configure & Build Mesa Zink OpenGL 4.6 (opengl32.dll + libgallium_wgl.dll)
+        run: |
+          meson setup build-zink mesa-src \
+            --cross-file cross-arm64-mingw.txt \
+            -Dbuildtype=release \
+            -Db_ndebug=true \
+            -Dplatforms=windows \
+            -Dgallium-drivers=zink \
+            -Dvulkan-drivers= \
+            -Dopengl=true \
+            -Dgles1=disabled \
+            -Dgles2=disabled \
+            -Degl=disabled \
+            -Dglx=disabled \
+            -Dllvm=disabled \
+            -Dshared-glapi=enabled \
+            -Dshader-cache=disabled \
+            -Dzstd=disabled \
+            -Dzlib:default_library=static \
+            -Dlibunwind=disabled \
+            -Dlmsensors=disabled \
+            -Dvalgrind=disabled \
+            -Dxmlconfig=disabled \
+            -Dmicrosoft-clc=disabled \
+            -Dstatic-libvulkan=false
+          ninja -k 20 -C build-zink src/gallium/targets/wgl/libgallium_wgl.dll src/gallium/targets/libgl-gdi/opengl32.dll
+
+      - name: Stage Zink OpenGL ARM64 outputs
+        run: |
+          mkdir -p out-zink
+          find build-zink/src/gallium/targets -name '*.dll' -exec cp -v {} out-zink/ \;
+          for f in out-zink/*.dll; do
+            echo "=== $f ==="
+            /opt/llvm-mingw/bin/llvm-objdump -p "$f" | grep -E "DLL Name:|DrvCreate" | head -n 25 || true
+          done
+          ls -lh out-zink/
+
+      - name: Upload Zink OpenGL ARM64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zink-opengl-arm64
+          path: out-zink/
+
+  build-dxvk-arm64:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build glslang-tools python3-pip xz-utils curl git
+          python3 -m pip install --break-system-packages --upgrade meson
+
+      - name: Install llvm-mingw (aarch64-w64-mingw32 UCRT)
+        run: |
+          TAG="20241217"
+          TAR="llvm-mingw-${TAG}-ucrt-ubuntu-20.04-x86_64.tar.xz"
+          curl -fSL -o "${TAR}" "https://github.com/mstorsjo/llvm-mingw/releases/download/${TAG}/${TAR}"
+          tar -xf "${TAR}" -C /opt
+          mv "/opt/llvm-mingw-${TAG}-ucrt-ubuntu-20.04-x86_64" /opt/llvm-mingw
+          echo "/opt/llvm-mingw/bin" >> "$GITHUB_PATH"
+
+      - name: Clone DXVK v2.5.3 (with submodules)
+        run: |
+          git clone --depth 1 --branch v2.5.3 --recursive https://github.com/doitsujin/dxvk.git dxvk-src
+          cat << EOF > cross-dxvk-arm64.txt
+          [binaries]
+          c = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-clang'
+          cpp = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-clang++'
+          ar = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-ar'
+          strip = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-strip'
+          windres = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-windres'
+
+          [built-in options]
+          c_args = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00']
+          cpp_args = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00']
+          c_link_args = ['-static-libgcc', '-Wl,-Bstatic', '-lpthread', '-Wl,-Bdynamic']
+          cpp_link_args = ['-static-libgcc', '-static-libstdc++', '-Wl,-Bstatic', '-lpthread', '-Wl,-Bdynamic']
+
+          [host_machine]
+          system = 'windows'
+          cpu_family = 'aarch64'
+          cpu = 'aarch64'
+          endian = 'little'
+          EOF
+
+      - name: Configure & Build DXVK ARM64 (d3d11.dll, dxgi.dll, d3d10core.dll, d3d9.dll)
+        run: |
+          meson setup build-dxvk dxvk-src \
+            --cross-file cross-dxvk-arm64.txt \
+            --buildtype=release \
+            --strip \
+            -Denable_d3d8=false \
+            -Denable_d3d9=true \
+            -Denable_d3d10=true \
+            -Denable_d3d11=true \
+            -Denable_dxgi=true
+          ninja -k 20 -C build-dxvk
+
+      - name: Stage DXVK ARM64 outputs
+        run: |
+          mkdir -p out-dxvk
+          find build-dxvk/src -name '*.dll' -exec cp -v {} out-dxvk/ \;
+          for f in out-dxvk/*.dll; do
+            echo "=== $f ==="
+            /opt/llvm-mingw/bin/llvm-objdump -p "$f" | grep "DLL Name:" | head -n 20 || true
+          done
+          ls -lh out-dxvk/
+
+      - name: Upload DXVK ARM64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dxvk-d3d11-arm64
+          path: out-dxvk/
