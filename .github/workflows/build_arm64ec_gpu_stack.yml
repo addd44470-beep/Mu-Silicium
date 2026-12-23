@@ -42,6 +42,7 @@ jobs:
           git clone --depth 1 --branch mesa-24.3.4 https://gitlab.freedesktop.org/mesa/mesa.git mesa-src
           git clone --depth 1 --branch v1.614.1 https://github.com/microsoft/DirectX-Headers.git dxheaders
           python3 turnip-overlay/patch_mesa_turnip_win32.py mesa-src turnip-overlay
+          sed -i 's/typename std::underlying_type_t<E>/std::underlying_type_t<E>/g' mesa-src/src/freedreno/common/freedreno_common.h
 
       - name: Configure & Build Turnip ARM64EC (vulkan_freedreno_arm64ec.dll)
         run: |
@@ -133,6 +134,7 @@ jobs:
       - name: Clone & Build DXVK v2.5.3 ARM64EC
         run: |
           git clone --depth 1 --branch v2.5.3 --recursive https://github.com/doitsujin/dxvk.git dxvk-src
+          python3 -c "import re; p='dxvk-src/src/d3d9/d3d9_include.h'; s=open(p).read(); s=re.sub(r'typedef struct _D3DDEVINFO_RESOURCEMANAGER[\s\S]*?LPD3DDEVINFO_RESOURCEMANAGER;', '/* defined in mingw-w64 d3d9types.h */', s); open(p,'w').write(s)"
           cat << EOF > cross-dxvk-arm64ec.txt
           [binaries]
           c = '/opt/llvm-mingw/bin/arm64ec-w64-mingw32-clang'
