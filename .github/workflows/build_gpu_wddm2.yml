@@ -129,7 +129,7 @@ jobs:
           $sdkUmLib = (Get-ChildItem "wdk_pkgs" -Recurse -Filter "kernel32.lib" | Where-Object { $_.FullName -match "arm64" } | Select-Object -First 1).DirectoryName
           $sdkUcrtLib = (Get-ChildItem "wdk_pkgs" -Recurse -Filter "libucrt.lib" | Where-Object { $_.FullName -match "arm64" } | Select-Object -First 1).DirectoryName
           & $cl /nologo /c /MT /O2 /W3 /D "_ARM64_" /D "ARM64" /D "_WIN64" `
-            /I "$sdkUmInc" /I "$sdkUcrtInc" /I "$incShared" /I "$vcTools\include" `
+            /I "$sdkUmInc" /I "$sdkUcrtInc" /I "$incWdkSh" /I "$incShared" /I "$vcTools\include" `
             /Fo"out_wddm2\lapis_wddm2_diag.obj" "wddm2_src\lapis_wddm2_diag.c"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $link /nologo /SUBSYSTEM:CONSOLE /MACHINE:ARM64 /OPT:REF /OPT:ICF `
