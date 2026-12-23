@@ -33,7 +33,7 @@ static std::vector<uint8_t> ReadFileBytes(const char* path) {
     std::streamsize sz = ifs.tellg();
     if (sz <= 0)
         return {};
-    std::vector<uint8_t> buf(size_t(sz));
+    std::vector<uint8_t> buf(static_cast<size_t>(sz));
     ifs.seekg(0, std::ios::beg);
     ifs.read(reinterpret_cast<char*>(buf.data()), sz);
     return buf;
