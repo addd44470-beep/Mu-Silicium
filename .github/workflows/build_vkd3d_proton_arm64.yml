@@ -1,0 +1,80 @@
+name: Build vkd3d-proton Direct3D 12 ARM64 (TB520FU Turnip)
+
+on:
+  push:
+    paths:
+      - '.github/workflows/build_vkd3d_proton_arm64.yml'
+  workflow_dispatch:
+
+jobs:
+  build-vkd3d-proton-arm64:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build glslang-tools mingw-w64-tools python3-pip xz-utils curl git
+          python3 -m pip install --break-system-packages --upgrade meson
+
+      - name: Install llvm-mingw (aarch64-w64-mingw32 UCRT)
+        run: |
+          TAG="20241217"
+          TAR="llvm-mingw-${TAG}-ucrt-ubuntu-20.04-x86_64.tar.xz"
+          curl -fSL -o "${TAR}" "https://github.com/mstorsjo/llvm-mingw/releases/download/${TAG}/${TAR}"
+          tar -xf "${TAR}" -C /opt
+          mv "/opt/llvm-mingw-${TAG}-ucrt-ubuntu-20.04-x86_64" /opt/llvm-mingw
+          echo "/opt/llvm-mingw/bin" >> "$GITHUB_PATH"
+
+      - name: Clone vkd3d-proton v2.14.1 (with submodules)
+        run: |
+          git clone --depth 1 --branch v2.14.1 --recursive https://github.com/HansKristian-Work/vkd3d-proton.git vkd3d-src
+          WIDL_BIN=$(which aarch64-w64-mingw32-widl || which widl)
+          echo "Using widl: ${WIDL_BIN}"
+          cat vkd3d-src/meson_options.txt || true
+          cat << EOF > cross-vkd3d-arm64.txt
+          [binaries]
+          c = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-clang'
+          cpp = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-clang++'
+          ar = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-ar'
+          strip = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-strip'
+          windres = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-windres'
+          widl = '${WIDL_BIN}'
+
+          [built-in options]
+          c_args = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00']
+          cpp_args = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00']
+          c_link_args = ['-static']
+          cpp_link_args = ['-static']
+
+          [host_machine]
+          system = 'windows'
+          cpu_family = 'aarch64'
+          cpu = 'aarch64'
+          endian = 'little'
+          EOF
+
+      - name: Configure & Build vkd3d-proton ARM64 (d3d12.dll + d3d12core.dll)
+        run: |
+          meson setup build-vkd3d vkd3d-src \
+            --cross-file cross-vkd3d-arm64.txt \
+            --buildtype=release \
+            --strip \
+            -Denable_tests=false
+          ninja -k 20 -C build-vkd3d
+
+      - name: Stage vkd3d-proton ARM64 outputs
+        run: |
+          mkdir -p out-vkd3d
+          find build-vkd3d -name '*.dll' -exec cp -v {} out-vkd3d/ \;
+          for f in out-vkd3d/*.dll; do
+            echo "=== $f ==="
+            /opt/llvm-mingw/bin/llvm-objdump -p "$f" | grep -E "DLL Name:|D3D12CreateDevice" | head -n 25 || true
+          done
+          ls -lh out-vkd3d/
+
+      - name: Upload vkd3d-proton ARM64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vkd3d-proton-d3d12-arm64
+          path: out-vkd3d/
