@@ -44,15 +44,17 @@ jobs:
           echo "/opt/llvm-mingw/bin" >> "$GITHUB_PATH"
           /opt/llvm-mingw/bin/aarch64-w64-mingw32-clang --version
 
-      - name: Shallow clone Mesa 24.3.4 & apply Win32/D3DKMT Turnip patch
+      - name: Shallow clone Mesa 24.3.4 & DirectX-Headers, apply Win32/D3DKMT Turnip patch
         run: |
           REF="${{ github.event.inputs.mesa_ref || 'mesa-24.3.4' }}"
           git clone --depth 1 --branch "${REF}" https://gitlab.freedesktop.org/mesa/mesa.git mesa-src
+          git clone --depth 1 --branch v1.614.1 https://github.com/microsoft/DirectX-Headers.git dxheaders
           python3 turnip-overlay/patch_mesa_turnip_win32.py mesa-src turnip-overlay
 
       - name: Write aarch64-w64-mingw32 Meson cross-file
         run: |
-          cat << 'EOF' > cross-arm64-mingw.txt
+          DXINC="$PWD/dxheaders/include"
+          cat << EOF > cross-arm64-mingw.txt
           [binaries]
           c = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-clang'
           cpp = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-clang++'
@@ -62,8 +64,8 @@ jobs:
           dlltool = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-dlltool'
 
           [built-in options]
-          c_args = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00']
-          cpp_args = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00']
+          c_args = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00', '-I${DXINC}']
+          cpp_args = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00', '-I${DXINC}']
           c_link_args = ['-static-libgcc', '-Wl,--kill-at']
           cpp_link_args = ['-static-libgcc', '-static-libstdc++', '-Wl,--kill-at']
 
@@ -99,7 +101,7 @@ jobs:
             -Dvalgrind=disabled \
             -Dxmlconfig=disabled \
             -Dmicrosoft-clc=disabled
-          ninja -C build-arm64 src/freedreno/vulkan/libvulkan_freedreno.dll
+          ninja -k 20 -C build-arm64 src/freedreno/vulkan/libvulkan_freedreno.dll
 
       - name: Stage vulkan_freedreno.dll & freedreno_icd.aarch64.json
         run: |
