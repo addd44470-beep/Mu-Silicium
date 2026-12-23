@@ -118,7 +118,7 @@ jobs:
           grep -n "define LAPIS_STAGE" Platforms/Lenovo/lapisPkg/Drivers/LapisPcieDxe/LapisPcieDxe.c
           grep -n "SSDT-PCIE\|SSDT-GPU" Platforms/Lenovo/lapisPkg/AcpiTables/AcpiTables.inf
           python3 ./build_uefi.py -d lapis -r RELEASE -c
-          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v21-nobootmenu-release.img
+          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v22-autoboot-release.img
 
       - name: Publish images to GitHub Release
         if: success()
@@ -126,18 +126,18 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ls -lh out_imgs/
-          if gh release view lapis-v21 >/dev/null 2>&1; then
-            gh release upload lapis-v21 out_imgs/*.img --clobber
+          if gh release view lapis-v22 >/dev/null 2>&1; then
+            gh release upload lapis-v22 out_imgs/*.img --clobber
           else
-            gh release create lapis-v21 out_imgs/*.img \
-              --title "TB520FU (lapis) UEFI v21b - No Boot Menu (timeout=1, skip spurious SCAN_UP)" \
-              --notes "v20 gpupnp baseline with PcdPlatformBootTimeOut=1 (allows BDS settle wait) and EnterBootManager() returning FALSE to prevent spurious ButtonsDxe SCAN_UP events from trapping boot inside the UEFI Boot Manager GUI menu. Fallback: lapis-v20."
+            gh release create lapis-v22 out_imgs/*.img \
+              --title "TB520FU (lapis) UEFI v22 - Auto-Boot Internal Storage (ConnectAll + Direct Boot)" \
+              --notes "v20 gpupnp + audio_mask80_clean baseline with PcdPlatformBootTimeOut=2, EnterBootManager()=FALSE, and PlatformBootManagerPriorityBoot() calling EfiBootManagerConnectAll() + directly booting 'Internal Storage' (matching manual v20 menu selection). Fallback: lapis-v20."
           fi
       - name: Upload bundle
         if: success()
         uses: actions/upload-artifact@v7
         with:
-          name: lapis-uefi-v21-bundle
+          name: lapis-uefi-v22-bundle
           path: out_imgs/*.img
           compression-level: 9
 

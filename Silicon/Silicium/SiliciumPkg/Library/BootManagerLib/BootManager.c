@@ -5,6 +5,7 @@
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
 
+#include <Library/BaseLib.h>
 #include <Library/PcdLib.h>
 #include <Library/DebugLib.h>
 #include <Library/AcpiTableUpdateLib.h>
@@ -149,9 +150,11 @@ VOID
 EFIAPI
 PlatformBootManagerPriorityBoot (IN OUT UINT16 **BootNext)
 {
-  EFI_STATUS                   Status;
-  EFI_BOOT_MANAGER_LOAD_OPTION LoadOption;
-  BOOLEAN                      BootManagerFlag;
+  EFI_STATUS                    Status;
+  EFI_BOOT_MANAGER_LOAD_OPTION  LoadOption;
+  EFI_BOOT_MANAGER_LOAD_OPTION *BootOptions;
+  UINTN                         BootOptionCount;
+  BOOLEAN                       BootManagerFlag;
 
   // Unregister Key Callback
   UnregisterKeyCallback ();
@@ -159,6 +162,18 @@ PlatformBootManagerPriorityBoot (IN OUT UINT16 **BootNext)
   // Get Boot Manager Flag
   BootManagerFlag = EnterBootManager ();
   if (BootManagerFlag == FALSE) {
+    // Connect all controllers (UFS/ESP) and directly boot "Internal Storage" (same path as selecting it in v20 menu)
+    EfiBootManagerConnectAll ();
+    BootOptions = EfiBootManagerGetLoadOptions (&BootOptionCount, LoadOptionTypeBoot);
+    if (BootOptions != NULL) {
+      for (UINTN i = 0; i < BootOptionCount; i++) {
+        if (BootOptions[i].Description != NULL && StrCmp (BootOptions[i].Description, L"Internal Storage") == 0) {
+          EfiBootManagerBoot (&BootOptions[i]);
+          break;
+        }
+      }
+      EfiBootManagerFreeLoadOptions (BootOptions, BootOptionCount);
+    }
     return;
   }
 
