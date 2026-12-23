@@ -67,7 +67,7 @@ jobs:
           c_args = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00', '-I${DXINC}']
           cpp_args = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00', '-I${DXINC}']
           c_link_args = ['-static-libgcc', '-Wl,-Bstatic', '-lpthread', '-Wl,-Bdynamic', '-Wl,--kill-at']
-          cpp_link_args = ['-static-libgcc', '-static-libstdc++', '-Wl,-Bstatic', '-lpthread', '-Wl,-Bdynamic', '-Wl,--undefined=vk_icdNegotiateLoaderICDInterfaceVersion', '-Wl,--undefined=vk_icdGetPhysicalDeviceProcAddr', '-Wl,--kill-at']
+          cpp_link_args = ['-static-libgcc', '-static-libstdc++', '-Wl,-Bstatic', '-lpthread', '-Wl,-Bdynamic', '-Wl,--kill-at']
 
           [host_machine]
           system = 'windows'
