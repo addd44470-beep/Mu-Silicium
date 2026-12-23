@@ -1,0 +1,247 @@
+name: Build Custom TWRP TB520FU (Landscape + Boot to Windows)
+
+on:
+  push:
+    paths:
+      - '.github/workflows/build_twrp_winboot.yml'
+  workflow_dispatch:
+
+jobs:
+  repack-twrp-winboot:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install tools (lz4, cpio, python3, curl, xxd, fakeroot)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lz4 cpio xxd fakeroot curl python3 git
+
+      - name: Download official TWRP-3.7.1_16 landscape, UEFI v22, mkbootimg, and avbtool
+        run: |
+          mkdir -p work/tools
+          curl -fSL -o work/twrp_orig.img \
+            "https://github.com/lanweikayu/android_device_lenovo_TB520FU/releases/download/TWRP-3.7.1_16/TWRP-3.7.1_16-TB520FU-landscape.img"
+          curl -fSL -o work/lapis_uefi_v22.img \
+            "https://github.com/addd44470-beep/Mu-Silicium/releases/download/lapis-v22/Mu-lapis-v22-autoboot-release.img"
+          ls -lh work/twrp_orig.img work/lapis_uefi_v22.img
+
+          # Fetch AOSP mkbootimg + avbtool + testkey_rsa4096.pem
+          git clone --depth 1 https://android.googlesource.com/platform/system/tools/mkbootimg work/tools/mkbootimg
+          git clone --depth 1 https://android.googlesource.com/platform/external/avb work/tools/avb
+
+      - name: Inspect original AVB footer & unpack boot header v4 ramdisk
+        run: |
+          echo "=== Original AVB Info ==="
+          python3 work/tools/avb/avbtool.py info_image --image work/twrp_orig.img
+          echo "=== Unpack BootImg ==="
+          mkdir -p work/unpacked work/ramdisk
+          python3 work/tools/mkbootimg/unpack_bootimg.py --boot_img work/twrp_orig.img --out work/unpacked --format=mkbootimg > work/mkbootimg_args.txt
+          cat work/mkbootimg_args.txt
+          echo "=== Ramdisk magic ==="
+          xxd -l 16 work/unpacked/ramdisk
+          cd work/ramdisk
+          lz4 -d -c ../unpacked/ramdisk | sudo cpio -idmu
+          echo "=== Check bootctl & twres ==="
+          sudo find . -name '*bootctl*' -o -name 'landscape.xml' -o -name 'zh_CN.xml' | head -n 40
+
+      - name: Inject Boot-to-Windows script, bundled UEFI v22, and TWRP UI button
+        run: |
+          cat << 'SH' > work/boot_windows.sh
+          #!/system/bin/sh
+          set -e
+          echo "========================================="
+          echo "  TB520FU: Boot to Windows 11 ARM64"
+          echo "========================================="
+
+          UEFI_IMG=""
+          for cand in /sdcard/uefi.img /data/media/0/uefi.img /external_sd/uefi.img /usbstorage/uefi.img /system/etc/lapis_uefi_v22.img; do
+              if [ -f "$cand" ] && [ -s "$cand" ]; then
+                  UEFI_IMG="$cand"
+                  break
+              fi
+          done
+
+          if [ -z "$UEFI_IMG" ]; then
+              echo "ERROR: No UEFI image found!"
+              exit 1
+          fi
+
+          BOOT_B="/dev/block/bootdevice/by-name/boot_b"
+          if [ ! -e "$BOOT_B" ]; then
+              BOOT_B="/dev/block/by-name/boot_b"
+          fi
+          if [ ! -e "$BOOT_B" ]; then
+              echo "ERROR: boot_b block device not found!"
+              exit 1
+          fi
+
+          echo "[1/3] Flashing UEFI: $UEFI_IMG -> $BOOT_B"
+          dd if="$UEFI_IMG" of="$BOOT_B" bs=4096 conv=fsync
+          sync
+
+          echo "[2/3] Switching active slot to _b via BootControl HAL..."
+          SLOT_OK=0
+          for bc in /system/bin/bootctl /vendor/bin/bootctl /sbin/bootctl; do
+              if [ -x "$bc" ]; then
+                  "$bc" set-active-boot-slot 1 && SLOT_OK=1 && break
+              fi
+          done
+
+          if [ "$SLOT_OK" -eq 0 ]; then
+              if command -v twrp >/dev/null 2>&1; then
+                  twrp set_active_slot b && SLOT_OK=1 || true
+              fi
+          fi
+
+          if [ "$SLOT_OK" -eq 1 ]; then
+              echo "[3/3] Slot B activated! Rebooting to Windows..."
+              sync
+              sleep 1
+              reboot
+          else
+              echo "NOTE: UEFI flashed to boot_b. Please tap Slot B + Reboot System."
+          fi
+          SH
+
+          sudo cp work/lapis_uefi_v22.img work/ramdisk/system/etc/lapis_uefi_v22.img
+          sudo chmod 0644 work/ramdisk/system/etc/lapis_uefi_v22.img
+          sudo cp work/boot_windows.sh work/ramdisk/system/bin/boot_windows.sh
+          sudo chmod 0755 work/ramdisk/system/bin/boot_windows.sh
+
+          sudo python3 - << 'PY'
+          import pathlib, re
+
+          root = pathlib.Path("work/ramdisk")
+          xml_path = root / "twres" / "landscape.xml"
+          assert xml_path.exists(), f"Missing {xml_path}"
+          text = xml_path.read_text(encoding="utf-8")
+
+          # Find <page name="reboot"> ... </page>
+          m = re.search(r'(<page name="reboot">.*?</page>)', text, re.S)
+          assert m, "Could not find <page name=\"reboot\"> in twres/landscape.xml"
+          reboot_page = m.group(1)
+          print("=== Original reboot page snippet (buttons/list) ===")
+          for line in reboot_page.splitlines():
+              if any(k in line for k in ("button", "listitem", "reboot", "setbootslot", "placement", "text")):
+                  print("  ", line.strip())
+
+          # Check whether reboot page uses <listitem> or <button>
+          if '<listitem name="{@reboot_recovery_btn=' in reboot_page or '<listitem' in reboot_page:
+              win_item = (
+                  '\t\t\t\t<listitem name="{@reboot_windows_btn=Boot to Windows}">\n'
+                  '\t\t\t\t\t<actions>\n'
+                  '\t\t\t\t\t\t<action function="set">tw_back=reboot</action>\n'
+                  '\t\t\t\t\t\t<action function="set">tw_action=terminalcommand</action>\n'
+                  '\t\t\t\t\t\t<action function="set">tw_action_param=/system/bin/boot_windows.sh</action>\n'
+                  '\t\t\t\t\t\t<action function="page">terminalcommand</action>\n'
+                  '\t\t\t\t\t</actions>\n'
+                  '\t\t\t\t</listitem>\n'
+              )
+              # Insert right before </listbox> inside reboot page
+              idx = reboot_page.rfind("</listbox>")
+              assert idx != -1, "Expected </listbox> in reboot page"
+              new_reboot_page = reboot_page[:idx] + win_item + reboot_page[idx:]
+          else:
+              # Fallback: button-based reboot page -> insert button right after last </button>
+              win_btn = (
+                  '\t\t\t<button style="main_button_half_width">\n'
+                  '\t\t\t\t<placement x="%col1_x_left%" y="%row4_y%"/>\n'
+                  '\t\t\t\t<text>{@reboot_windows_btn=Boot to Windows}</text>\n'
+                  '\t\t\t\t<actions>\n'
+                  '\t\t\t\t\t<action function="set">tw_back=reboot</action>\n'
+                  '\t\t\t\t\t<action function="set">tw_action=terminalcommand</action>\n'
+                  '\t\t\t\t\t<action function="set">tw_action_param=/system/bin/boot_windows.sh</action>\n'
+                  '\t\t\t\t\t<action function="page">terminalcommand</action>\n'
+                  '\t\t\t\t</actions>\n'
+                  '\t\t\t</button>\n'
+              )
+              idx = reboot_page.rfind("</button>")
+              assert idx != -1, "Expected </button> in reboot page"
+              insert_at = idx + len("</button>")
+              new_reboot_page = reboot_page[:insert_at] + "\n" + win_btn + reboot_page[insert_at:]
+
+          text = text[:m.start(1)] + new_reboot_page + text[m.end(1):]
+          xml_path.write_text(text, encoding="utf-8")
+          print("Patched twres/landscape.xml successfully!")
+
+          # Add localization strings
+          lang_dir = root / "twres" / "languages"
+          for fname, label in [
+              ("zh_CN.xml", "启动到 Windows"),
+              ("zh_TW.xml", "啟動到 Windows"),
+              ("en.xml", "Boot to Windows"),
+          ]:
+              p = lang_dir / fname
+              if p.exists():
+                  lt = p.read_text(encoding="utf-8")
+                  if "reboot_windows_btn" not in lt:
+                      lt = lt.replace("</resources>", f'\t\t<string name="reboot_windows_btn">{label}</string>\n\t</resources>')
+                      p.write_text(lt, encoding="utf-8")
+                      print(f"Patched {fname} with '{label}'")
+          PY
+
+      - name: Repack LZ4-legacy ramdisk, rebuild boot header v4, sign AVB (104857600 B) & verify
+        run: |
+          # Detect whether original ramdisk used legacy lz4 (02 21 4c 18) or standard frame (04 22 4d 18)
+          MAGIC=$(xxd -p -l 4 work/unpacked/ramdisk)
+          echo "Original ramdisk magic: $MAGIC"
+          (
+            cd work/ramdisk
+            if [ "$MAGIC" = "02214c18" ]; then
+              sudo find . | sort | sudo cpio -o -H newc | lz4 -l -12 --favor-decSpeed > ../ramdisk_new.lz4
+            else
+              sudo find . | sort | sudo cpio -o -H newc | lz4 -12 --favor-decSpeed > ../ramdisk_new.lz4
+            fi
+          )
+          xxd -l 16 work/ramdisk_new.lz4
+          ls -lh work/unpacked/ramdisk work/ramdisk_new.lz4
+
+          # Extract exact os_version / os_patch_level / cmdline from unpack_bootimg output
+          python3 - << 'PY'
+          import pathlib, shlex, subprocess
+
+          args_str = pathlib.Path("work/mkbootimg_args.txt").read_text().strip()
+          tokens = shlex.split(args_str)
+          out_args = ["python3", "work/tools/mkbootimg/mkbootimg.py"]
+          i = 0
+          while i < len(tokens):
+              t = tokens[i]
+              if t == "--ramdisk":
+                  out_args += ["--ramdisk", "work/ramdisk_new.lz4"]
+                  i += 2
+              elif t == "--kernel":
+                  # Keep excluded if absent
+                  i += 2
+              else:
+                  out_args.append(t)
+                  i += 1
+          out_args += ["--output", "work/recovery_unsigned.img"]
+          print("Running:", " ".join(shlex.quote(a) for a in out_args))
+          subprocess.run(out_args, check=True)
+          PY
+
+          mkdir -p out_twrp
+          cp work/recovery_unsigned.img out_twrp/TWRP-3.7.1_16-TB520FU-landscape-winboot.img
+          python3 work/tools/avb/avbtool.py add_hash_footer \
+            --image out_twrp/TWRP-3.7.1_16-TB520FU-landscape-winboot.img \
+            --partition_name recovery \
+            --partition_size 104857600 \
+            --key work/tools/avb/test/data/testkey_rsa4096.pem \
+            --algorithm SHA256_RSA4096 \
+            --rollback_index 1 \
+            --rollback_index_location 1
+
+          echo "=== Verify Repacked AVB Image ==="
+          stat --format='%s bytes' out_twrp/TWRP-3.7.1_16-TB520FU-landscape-winboot.img
+          test "$(stat -c%s out_twrp/TWRP-3.7.1_16-TB520FU-landscape-winboot.img)" = "104857600"
+          python3 work/tools/avb/avbtool.py verify_image \
+            --image out_twrp/TWRP-3.7.1_16-TB520FU-landscape-winboot.img \
+            --key work/tools/avb/test/data/testkey_rsa4096.pem
+          python3 work/tools/avb/avbtool.py info_image \
+            --image out_twrp/TWRP-3.7.1_16-TB520FU-landscape-winboot.img
+          sha256sum out_twrp/TWRP-3.7.1_16-TB520FU-landscape-winboot.img
+
+      - name: Upload custom TWRP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: twrp-tb520fu-landscape-winboot
+          path: out_twrp/
