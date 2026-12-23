@@ -45,7 +45,7 @@ jobs:
           c_args = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00']
           cpp_args = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00']
           c_link_args = ['-static-libgcc', '-Wl,-Bstatic', '-lpthread', '-Wl,-Bdynamic', '-Wl,--kill-at']
-          cpp_link_args = ['-static-libgcc', '-static-libstdc++', '-Wl,-Bstatic', '-lpthread', '-Wl,-Bdynamic', '-Wl,--kill-at']
+          cpp_link_args = ['-static-libgcc', '-static-libstdc++', '-Wl,-Bstatic', '-lc++', '-lunwind', '-lpthread', '-Wl,-Bdynamic', '-Wl,--kill-at']
 
           [host_machine]
           system = 'windows'
@@ -77,8 +77,7 @@ jobs:
             -Dlmsensors=disabled \
             -Dvalgrind=disabled \
             -Dxmlconfig=disabled \
-            -Dmicrosoft-clc=disabled \
-            -Dstatic-libvulkan=false
+            -Dmicrosoft-clc=disabled
           ninja -k 20 -C build-zink src/gallium/targets/wgl/libgallium_wgl.dll src/gallium/targets/libgl-gdi/opengl32.dll
 
       - name: Stage Zink OpenGL ARM64 outputs
@@ -130,8 +129,8 @@ jobs:
           [built-in options]
           c_args = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00']
           cpp_args = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00']
-          c_link_args = ['-static-libgcc', '-Wl,-Bstatic', '-lpthread', '-Wl,-Bdynamic']
-          cpp_link_args = ['-static-libgcc', '-static-libstdc++', '-Wl,-Bstatic', '-lpthread', '-Wl,-Bdynamic']
+          c_link_args = ['-static']
+          cpp_link_args = ['-static']
 
           [host_machine]
           system = 'windows'
