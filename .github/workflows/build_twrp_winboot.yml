@@ -220,24 +220,26 @@ jobs:
           PY
 
           mkdir -p out_twrp
-          cp work/recovery_unsigned.img out_twrp/TWRP-3.7.1_16-TB520FU-landscape-winboot.img
+          cp work/recovery_unsigned.img out_twrp/recovery.img
           python3 work/tools/avb/avbtool.py add_hash_footer \
-            --image out_twrp/TWRP-3.7.1_16-TB520FU-landscape-winboot.img \
+            --image out_twrp/recovery.img \
             --partition_name recovery \
             --partition_size 104857600 \
             --key work/tools/avb/test/data/testkey_rsa4096.pem \
             --algorithm SHA256_RSA4096 \
+            --hash_algorithm sha256 \
             --rollback_index 1 \
-            --rollback_index_location 1
+            --rollback_index_location 0
 
           echo "=== Verify Repacked AVB Image ==="
-          stat --format='%s bytes' out_twrp/TWRP-3.7.1_16-TB520FU-landscape-winboot.img
-          test "$(stat -c%s out_twrp/TWRP-3.7.1_16-TB520FU-landscape-winboot.img)" = "104857600"
+          stat --format='%s bytes' out_twrp/recovery.img
+          test "$(stat -c%s out_twrp/recovery.img)" = "104857600"
           python3 work/tools/avb/avbtool.py verify_image \
-            --image out_twrp/TWRP-3.7.1_16-TB520FU-landscape-winboot.img \
+            --image out_twrp/recovery.img \
             --key work/tools/avb/test/data/testkey_rsa4096.pem
           python3 work/tools/avb/avbtool.py info_image \
-            --image out_twrp/TWRP-3.7.1_16-TB520FU-landscape-winboot.img
+            --image out_twrp/recovery.img
+          mv out_twrp/recovery.img out_twrp/TWRP-3.7.1_16-TB520FU-landscape-winboot.img
           sha256sum out_twrp/TWRP-3.7.1_16-TB520FU-landscape-winboot.img
 
       - name: Upload custom TWRP artifact
