@@ -67,7 +67,7 @@ jobs:
           c_args = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00', '-I${DXINC}']
           cpp_args = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00', '-I${DXINC}']
           c_link_args = ['-static-libgcc', '-Wl,-Bstatic', '-lpthread', '-Wl,-Bdynamic', '-Wl,--kill-at']
-          cpp_link_args = ['-static-libgcc', '-static-libstdc++', '-Wl,-Bstatic', '-lpthread', '-Wl,-Bdynamic', '-Wl,--kill-at']
+          cpp_link_args = ['-static-libgcc', '-static-libstdc++', '-Wl,-Bstatic', '-lpthread', '-Wl,-Bdynamic', '-Wl,--undefined=vk_icdNegotiateLoaderICDInterfaceVersion', '-Wl,--undefined=vk_icdGetPhysicalDeviceProcAddr', '-Wl,--kill-at']
 
           [host_machine]
           system = 'windows'
@@ -96,6 +96,7 @@ jobs:
             -Dshared-glapi=disabled \
             -Dshader-cache=disabled \
             -Dzstd=disabled \
+            -Dzlib:default_library=static \
             -Dlibunwind=disabled \
             -Dlmsensors=disabled \
             -Dvalgrind=disabled \
@@ -109,7 +110,7 @@ jobs:
           DLL=$(find build-arm64/src/freedreno/vulkan -maxdepth 2 -name '*vulkan_freedreno*.dll' | head -n 1)
           cp "$DLL" out/vulkan_freedreno.dll
           python3 mesa-src/src/vulkan/util/vk_icd_gen.py \
-            --api-version 1.3.296 \
+            --api-version 1.3 \
             --xml mesa-src/src/vulkan/registry/vk.xml \
             --lib-path .\\vulkan_freedreno.dll \
             --out out/freedreno_icd.aarch64.json
