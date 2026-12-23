@@ -111,9 +111,7 @@ jobs:
           python3 mesa-src/src/vulkan/util/vk_icd_gen.py \
             --api-version 1.3.296 \
             --xml mesa-src/src/vulkan/registry/vk.xml \
-            --icd-lib-path . \
-            --icd-filename vulkan_freedreno.dll \
-            --use-backslash \
+            --lib-path .\\vulkan_freedreno.dll \
             --out out/freedreno_icd.aarch64.json
           /opt/llvm-mingw/bin/llvm-objdump -p out/vulkan_freedreno.dll | grep -E "DLL Name:|vk_icd" | head -n 40
           ls -lh out/
