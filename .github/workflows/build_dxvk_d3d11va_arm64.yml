@@ -1,0 +1,96 @@
+name: Build DXVK D3D11VA ARM64 (TB520FU Iris VPU33 H.264)
+
+on:
+  push:
+    paths:
+      - '.github/workflows/build_dxvk_d3d11va_arm64.yml'
+      - 'scripts/dxvk_d3d11va/**'
+  workflow_dispatch:
+
+jobs:
+  build-dxvk-d3d11va-arm64:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build glslang-tools python3-pip xz-utils curl git
+          python3 -m pip install --break-system-packages --upgrade meson
+
+      - name: Install llvm-mingw (aarch64-w64-mingw32 UCRT)
+        run: |
+          TAG="20241217"
+          TAR="llvm-mingw-${TAG}-ucrt-ubuntu-20.04-x86_64.tar.xz"
+          curl -fSL -o "${TAR}" "https://github.com/mstorsjo/llvm-mingw/releases/download/${TAG}/${TAR}"
+          tar -xf "${TAR}" -C /opt
+          mv "/opt/llvm-mingw-${TAG}-ucrt-ubuntu-20.04-x86_64" /opt/llvm-mingw
+          echo "/opt/llvm-mingw/bin" >> "$GITHUB_PATH"
+
+      - name: Clone DXVK v2.5.3 and apply Lapis D3D11VA H.264 patch
+        run: |
+          git clone --depth 1 --branch v2.5.3 --recursive https://github.com/doitsujin/dxvk.git dxvk-src
+          python3 scripts/dxvk_d3d11va/apply_dxvk_d3d11va_patch.py dxvk-src
+          cat << EOF > cross-dxvk-arm64.txt
+          [binaries]
+          c = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-clang'
+          cpp = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-clang++'
+          ar = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-ar'
+          strip = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-strip'
+          windres = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-windres'
+
+          [built-in options]
+          c_args = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00']
+          cpp_args = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00']
+          c_link_args = ['-static']
+          cpp_link_args = ['-static']
+
+          [host_machine]
+          system = 'windows'
+          cpu_family = 'aarch64'
+          cpu = 'aarch64'
+          endian = 'little'
+          EOF
+
+      - name: Configure & Build DXVK D3D11VA ARM64 (d3d11.dll, dxgi.dll)
+        run: |
+          meson setup build-dxvk dxvk-src \
+            --cross-file cross-dxvk-arm64.txt \
+            --buildtype=release \
+            --strip \
+            -Denable_d3d8=false \
+            -Denable_d3d9=false \
+            -Denable_d3d10=false \
+            -Denable_d3d11=true \
+            -Denable_dxgi=true
+          ninja -k 10 -C build-dxvk
+
+      - name: Build standalone test_d3d11va_h264.exe (ARM64)
+        run: |
+          /opt/llvm-mingw/bin/aarch64-w64-mingw32-clang++ -O2 -std=c++17 -static \
+            -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 \
+            -Iscripts/dxvk_d3d11va \
+            scripts/dxvk_d3d11va/test_d3d11va_h264.cpp \
+            scripts/dxvk_d3d11va/lapis_h264_annexb.cpp \
+            -o test_d3d11va_h264.exe \
+            -lole32 -luuid
+
+      - name: Stage artifacts
+        run: |
+          mkdir -p out-dxvk-va
+          find build-dxvk/src -name '*.dll' -exec cp -v {} out-dxvk-va/ \;
+          cp -v test_d3d11va_h264.exe out-dxvk-va/
+          for f in out-dxvk-va/*.dll out-dxvk-va/*.exe; do
+            echo "=== $f ==="
+            /opt/llvm-mingw/bin/llvm-objdump -p "$f" | grep "DLL Name:" | head -n 20 || true
+          done
+          ls -lh out-dxvk-va/
+
+      - name: Upload DXVK D3D11VA ARM64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dxvk-d3d11va-arm64
+          path: out-dxvk-va/

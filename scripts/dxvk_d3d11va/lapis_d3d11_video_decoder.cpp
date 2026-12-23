@@ -1,0 +1,646 @@
+#include "lapis_d3d11_video_decoder.h"
+#include "d3d11_context_imm.h"
+
+#include <algorithm>
+#include <cstdarg>
+#include <cstdio>
+
+namespace dxvk {
+
+  namespace {
+
+    static bool IsLapisD3d11vaDebugEnabled() {
+      char env[16] = { };
+      if (GetEnvironmentVariableA("LAPIS_D3D11VA_DEBUG", env, sizeof(env)) > 0 && env[0] == '1')
+        return true;
+      DWORD attr = GetFileAttributesA("C:\\lapis_vpu\\d3d11va.debug");
+      return (attr != INVALID_FILE_ATTRIBUTES) && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+    }
+
+    static void LapisVaLog(bool enabled, const char* fmt, ...) {
+      if (!enabled)
+        return;
+      char msg[512];
+      va_list ap;
+      va_start(ap, fmt);
+      vsnprintf(msg, sizeof(msg), fmt, ap);
+      va_end(ap);
+      Logger::info(msg);
+      OutputDebugStringA(msg);
+      OutputDebugStringA("\n");
+    }
+
+    static bool ParamsRequireSpsPps(
+      const lapis_va::LapisDXVA_PicParams_H264& a,
+      const lapis_va::LapisDXVA_PicParams_H264& b) {
+      return a.wFrameWidthInMbsMinus1 != b.wFrameWidthInMbsMinus1
+          || a.wFrameHeightInMbsMinus1 != b.wFrameHeightInMbsMinus1
+          || a.num_ref_frames != b.num_ref_frames
+          || a.chroma_format_idc != b.chroma_format_idc
+          || a.bit_depth_luma_minus8 != b.bit_depth_luma_minus8
+          || a.bit_depth_chroma_minus8 != b.bit_depth_chroma_minus8
+          || a.frame_mbs_only_flag != b.frame_mbs_only_flag
+          || a.MbaffFrameFlag != b.MbaffFrameFlag
+          || a.transform_8x8_mode_flag != b.transform_8x8_mode_flag
+          || a.weighted_pred_flag != b.weighted_pred_flag
+          || a.weighted_bipred_idc != b.weighted_bipred_idc
+          || a.constrained_intra_pred_flag != b.constrained_intra_pred_flag
+          || a.pic_init_qp_minus26 != b.pic_init_qp_minus26
+          || a.pic_init_qs_minus26 != b.pic_init_qs_minus26
+          || a.chroma_qp_index_offset != b.chroma_qp_index_offset
+          || a.second_chroma_qp_index_offset != b.second_chroma_qp_index_offset
+          || a.num_ref_idx_l0_active_minus1 != b.num_ref_idx_l0_active_minus1
+          || a.num_ref_idx_l1_active_minus1 != b.num_ref_idx_l1_active_minus1
+          || a.log2_max_frame_num_minus4 != b.log2_max_frame_num_minus4
+          || a.pic_order_cnt_type != b.pic_order_cnt_type
+          || a.log2_max_pic_order_cnt_lsb_minus4 != b.log2_max_pic_order_cnt_lsb_minus4
+          || a.direct_8x8_inference_flag != b.direct_8x8_inference_flag
+          || a.entropy_coding_mode_flag != b.entropy_coding_mode_flag
+          || a.pic_order_present_flag != b.pic_order_present_flag
+          || a.deblocking_filter_control_present_flag != b.deblocking_filter_control_present_flag
+          || a.redundant_pic_cnt_present_flag != b.redundant_pic_cnt_present_flag;
+    }
+
+  } // namespace
+
+
+  // ---- D3D11VideoDecoderOutputView ----
+
+  D3D11VideoDecoderOutputView::D3D11VideoDecoderOutputView(
+          D3D11Device*                                pDevice,
+          ID3D11Resource*                             pResource,
+    const D3D11_VIDEO_DECODER_OUTPUT_VIEW_DESC&       Desc)
+  : D3D11DeviceChild<ID3D11VideoDecoderOutputView>(pDevice),
+    m_resource(pResource),
+    m_desc(Desc) {
+    if (!pResource)
+      throw DxvkError("D3D11VideoDecoderOutputView: null resource");
+    if (Desc.ViewDimension != D3D11_VDOV_DIMENSION_TEXTURE2D)
+      throw DxvkError("D3D11VideoDecoderOutputView: unsupported ViewDimension");
+
+    D3D11CommonTexture* tex = GetCommonTexture();
+    if (!tex || tex->Desc()->Format != DXGI_FORMAT_NV12)
+      throw DxvkError("D3D11VideoDecoderOutputView: resource must be DXGI_FORMAT_NV12 texture2D");
+  }
+
+
+  D3D11VideoDecoderOutputView::~D3D11VideoDecoderOutputView() {
+
+  }
+
+
+  HRESULT STDMETHODCALLTYPE D3D11VideoDecoderOutputView::QueryInterface(
+          REFIID                                      riid,
+          void**                                      ppvObject) {
+    if (!ppvObject)
+      return E_POINTER;
+    *ppvObject = nullptr;
+
+    if (riid == __uuidof(IUnknown)
+     || riid == __uuidof(ID3D11DeviceChild)
+     || riid == __uuidof(ID3D11View)
+     || riid == __uuidof(ID3D11VideoDecoderOutputView)) {
+      *ppvObject = ref(this);
+      return S_OK;
+    }
+
+    if (logQueryInterfaceError(__uuidof(ID3D11VideoDecoderOutputView), riid)) {
+      Logger::warn("D3D11VideoDecoderOutputView::QueryInterface: Unknown interface query");
+      Logger::warn(str::format(riid));
+    }
+
+    return E_NOINTERFACE;
+  }
+
+
+  void STDMETHODCALLTYPE D3D11VideoDecoderOutputView::GetResource(
+          ID3D11Resource**                            ppResource) {
+    *ppResource = m_resource.ref();
+  }
+
+
+  void STDMETHODCALLTYPE D3D11VideoDecoderOutputView::GetDesc(
+          D3D11_VIDEO_DECODER_OUTPUT_VIEW_DESC*       pDesc) {
+    *pDesc = m_desc;
+  }
+
+
+  // ---- D3D11VideoDecoder ----
+
+  D3D11VideoDecoder::D3D11VideoDecoder(
+          D3D11Device*                    pDevice,
+    const D3D11_VIDEO_DECODER_DESC*       pVideoDesc,
+    const D3D11_VIDEO_DECODER_CONFIG*     pConfig)
+  : D3D11DeviceChild<ID3D11VideoDecoder>(pDevice),
+    m_videoDesc(*pVideoDesc),
+    m_config(*pConfig),
+    m_debugLog(IsLapisD3d11vaDebugEnabled()) {
+    if (m_videoDesc.Guid != LAPIS_DXVA2_ModeH264_VLD_NoFGT)
+      throw DxvkError("D3D11VideoDecoder: only H264_VLD_NOFGT is supported in Phase 1");
+    if (m_videoDesc.OutputFormat != DXGI_FORMAT_NV12)
+      throw DxvkError("D3D11VideoDecoder: only DXGI_FORMAT_NV12 output is supported");
+    if (m_videoDesc.SampleWidth == 0 || m_videoDesc.SampleHeight == 0)
+      throw DxvkError("D3D11VideoDecoder: invalid dimensions");
+
+    // Pre-allocate staging buffers
+    m_picParamsBuf.resize(sizeof(lapis_va::LapisDXVA_PicParams_H264), 0);
+    m_qmatrixBuf.resize(sizeof(lapis_va::LapisDXVA_Qmatrix_H264), 0);
+    m_sliceCtrlBuf.resize(sizeof(lapis_va::LapisDXVA_Slice_H264_Short) * 256, 0);
+    m_bitstreamBuf.resize(4u * 1024u * 1024u, 0);
+
+    UINT32 strideAligned = (m_videoDesc.SampleWidth + 255u) & ~255u;
+    UINT32 scanAligned   = (m_videoDesc.SampleHeight + 63u) & ~63u;
+    m_frameIoBuf.resize(sizeof(LAPIS_VPU_FRAME_HDR) + size_t(strideAligned) * scanAligned * 3u / 2u + 4096u, 0);
+
+    OpenVpuSession();
+  }
+
+
+  D3D11VideoDecoder::~D3D11VideoDecoder() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    CloseVpuSession();
+  }
+
+
+  void D3D11VideoDecoder::OpenVpuSession() {
+    m_vpuHandle = CreateFileW(
+      LAPIS_VPU_USER_W,
+      GENERIC_READ | GENERIC_WRITE,
+      FILE_SHARE_READ | FILE_SHARE_WRITE,
+      nullptr,
+      OPEN_EXISTING,
+      FILE_ATTRIBUTE_NORMAL,
+      nullptr);
+
+    if (m_vpuHandle == INVALID_HANDLE_VALUE) {
+      DWORD err = GetLastError();
+      throw DxvkError(str::format("LapisD3D11VA: CreateFileW(\\\\.\\LapisVpu) failed err=", err));
+    }
+
+    LAPIS_VPU_OPEN_REQ openReq = { };
+    openReq.Codec       = 1; // AVC / H.264
+    openReq.Width       = m_videoDesc.SampleWidth;
+    openReq.Height      = m_videoDesc.SampleHeight;
+    openReq.ColorFormat = 1; // NV12
+
+    LAPIS_VPU_OPEN_RESP openResp = { };
+    DWORD bytesRet = 0;
+    if (!DeviceIoControl(
+          m_vpuHandle,
+          IOCTL_LAPIS_VPU_OPEN_SESSION,
+          &openReq, sizeof(openReq),
+          &openResp, sizeof(openResp),
+          &bytesRet, nullptr)
+        || openResp.Status != 0) {
+      DWORD err = GetLastError();
+      CloseHandle(m_vpuHandle);
+      m_vpuHandle = INVALID_HANDLE_VALUE;
+      throw DxvkError(str::format("LapisD3D11VA: OPEN_SESSION failed err=", err, " status=", openResp.Status));
+    }
+
+    m_sessionId = openResp.SessionId;
+
+    LAPIS_VPU_SESSION_ID_REQ startReq = { m_sessionId };
+    if (!DeviceIoControl(
+          m_vpuHandle,
+          IOCTL_LAPIS_VPU_START_STREAM,
+          &startReq, sizeof(startReq),
+          nullptr, 0,
+          &bytesRet, nullptr)) {
+      DWORD err = GetLastError();
+      DeviceIoControl(m_vpuHandle, IOCTL_LAPIS_VPU_CLOSE_SESSION, &startReq, sizeof(startReq), nullptr, 0, &bytesRet, nullptr);
+      CloseHandle(m_vpuHandle);
+      m_vpuHandle = INVALID_HANDLE_VALUE;
+      m_sessionId = 0;
+      throw DxvkError(str::format("LapisD3D11VA: START_STREAM failed err=", err));
+    }
+
+    m_streamOn = true;
+    LapisVaLog(m_debugLog,
+      "[LapisD3D11VA] Opened H264 session=%u %ux%u stride=%u scan=%u minOut=%u",
+      m_sessionId, m_videoDesc.SampleWidth, m_videoDesc.SampleHeight,
+      openResp.Stride, openResp.Scanlines, openResp.MinOutBuffers);
+  }
+
+
+  void D3D11VideoDecoder::CloseVpuSession() {
+    m_pendingViews.clear();
+    m_currentView = nullptr;
+
+    if (m_vpuHandle != INVALID_HANDLE_VALUE) {
+      DWORD bytesRet = 0;
+      if (m_sessionId != 0) {
+        LAPIS_VPU_SESSION_ID_REQ req = { m_sessionId };
+        if (m_streamOn) {
+          DeviceIoControl(m_vpuHandle, IOCTL_LAPIS_VPU_STOP_STREAM, &req, sizeof(req), nullptr, 0, &bytesRet, nullptr);
+          m_streamOn = false;
+        }
+        DeviceIoControl(m_vpuHandle, IOCTL_LAPIS_VPU_CLOSE_SESSION, &req, sizeof(req), nullptr, 0, &bytesRet, nullptr);
+        LapisVaLog(m_debugLog,
+          "[LapisD3D11VA] Closed session=%u submitted=%llu decoded=%llu",
+          m_sessionId,
+          (unsigned long long)m_framesSubmitted,
+          (unsigned long long)m_framesDecoded);
+        m_sessionId = 0;
+      }
+      CloseHandle(m_vpuHandle);
+      m_vpuHandle = INVALID_HANDLE_VALUE;
+    }
+  }
+
+
+  HRESULT STDMETHODCALLTYPE D3D11VideoDecoder::QueryInterface(
+          REFIID                          riid,
+          void**                          ppvObject) {
+    if (!ppvObject)
+      return E_POINTER;
+    *ppvObject = nullptr;
+
+    if (riid == __uuidof(IUnknown)
+     || riid == __uuidof(ID3D11DeviceChild)
+     || riid == __uuidof(ID3D11VideoDecoder)) {
+      *ppvObject = ref(this);
+      return S_OK;
+    }
+
+    if (logQueryInterfaceError(__uuidof(ID3D11VideoDecoder), riid)) {
+      Logger::warn("D3D11VideoDecoder::QueryInterface: Unknown interface query");
+      Logger::warn(str::format(riid));
+    }
+
+    return E_NOINTERFACE;
+  }
+
+
+  HRESULT STDMETHODCALLTYPE D3D11VideoDecoder::GetCreationParameters(
+          D3D11_VIDEO_DECODER_DESC*       pVideoDesc,
+          D3D11_VIDEO_DECODER_CONFIG*     pConfig) {
+    if (pVideoDesc) *pVideoDesc = m_videoDesc;
+    if (pConfig)    *pConfig    = m_config;
+    return S_OK;
+  }
+
+
+  HRESULT STDMETHODCALLTYPE D3D11VideoDecoder::GetDriverHandle(
+          HANDLE*                         pDriverHandle) {
+    if (!pDriverHandle)
+      return E_INVALIDARG;
+    *pDriverHandle = nullptr;
+    return E_NOTIMPL;
+  }
+
+
+  std::vector<uint8_t>& D3D11VideoDecoder::GetBufferStorage(D3D11_VIDEO_DECODER_BUFFER_TYPE Type) {
+    switch (Type) {
+      case D3D11_VIDEO_DECODER_BUFFER_PICTURE_PARAMETERS:
+        return m_picParamsBuf;
+      case D3D11_VIDEO_DECODER_BUFFER_INVERSE_QUANTIZATION_MATRIX:
+        return m_qmatrixBuf;
+      case D3D11_VIDEO_DECODER_BUFFER_SLICE_CONTROL:
+        return m_sliceCtrlBuf;
+      case D3D11_VIDEO_DECODER_BUFFER_BITSTREAM:
+      default:
+        return m_bitstreamBuf;
+    }
+  }
+
+
+  HRESULT D3D11VideoDecoder::BeginFrame(ID3D11VideoDecoderOutputView* pView) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!pView)
+      return E_INVALIDARG;
+
+    m_currentView      = static_cast<D3D11VideoDecoderOutputView*>(pView);
+    m_subPicParamsSize = 0;
+    m_subQmatrixSize   = 0;
+    m_subSliceCtrlSize = 0;
+    m_subBitstreamSize = 0;
+    return S_OK;
+  }
+
+
+  HRESULT D3D11VideoDecoder::GetBuffer(
+          D3D11_VIDEO_DECODER_BUFFER_TYPE Type,
+          UINT*                           pBufferSize,
+          void**                          ppBuffer) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!pBufferSize || !ppBuffer)
+      return E_INVALIDARG;
+
+    if (Type != D3D11_VIDEO_DECODER_BUFFER_PICTURE_PARAMETERS
+     && Type != D3D11_VIDEO_DECODER_BUFFER_INVERSE_QUANTIZATION_MATRIX
+     && Type != D3D11_VIDEO_DECODER_BUFFER_SLICE_CONTROL
+     && Type != D3D11_VIDEO_DECODER_BUFFER_BITSTREAM) {
+      return E_INVALIDARG;
+    }
+
+    auto& buf = GetBufferStorage(Type);
+    *pBufferSize = UINT(buf.size());
+    *ppBuffer    = buf.data();
+    return S_OK;
+  }
+
+
+  HRESULT D3D11VideoDecoder::ReleaseBuffer(D3D11_VIDEO_DECODER_BUFFER_TYPE Type) {
+    (void)Type;
+    return S_OK;
+  }
+
+
+  HRESULT D3D11VideoDecoder::SubmitBuffers(
+          UINT                            BufferCount,
+    const D3D11_VIDEO_DECODER_BUFFER_DESC* pBufferDescs) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!pBufferDescs && BufferCount > 0)
+      return E_INVALIDARG;
+
+    for (UINT i = 0; i < BufferCount; ++i) {
+      const auto& d = pBufferDescs[i];
+      switch (d.BufferType) {
+        case D3D11_VIDEO_DECODER_BUFFER_PICTURE_PARAMETERS:
+          m_subPicParamsSize = d.DataSize;
+          break;
+        case D3D11_VIDEO_DECODER_BUFFER_INVERSE_QUANTIZATION_MATRIX:
+          m_subQmatrixSize = d.DataSize;
+          break;
+        case D3D11_VIDEO_DECODER_BUFFER_SLICE_CONTROL:
+          m_subSliceCtrlSize = d.DataSize;
+          break;
+        case D3D11_VIDEO_DECODER_BUFFER_BITSTREAM:
+          m_subBitstreamSize = d.DataSize;
+          break;
+        default:
+          break;
+      }
+    }
+    return S_OK;
+  }
+
+
+  void D3D11VideoDecoder::UploadNv12Frame(
+          D3D11ImmediateContext*          pImmCtx,
+          D3D11VideoDecoderOutputView*    pView,
+    const LAPIS_VPU_FRAME_HDR&            hdr,
+    const uint8_t*                        nv12) {
+    if (!pImmCtx || !pView || !nv12)
+      return;
+
+    D3D11CommonTexture* tex = pView->GetCommonTexture();
+    if (!tex)
+      return;
+
+    const Rc<DxvkImage>& dstImage = tex->GetImage();
+    if (dstImage == nullptr)
+      return;
+
+    const uint32_t texW  = tex->Desc()->Width;
+    const uint32_t texH  = tex->Desc()->Height;
+    const uint32_t slice = pView->GetArraySlice();
+    const uint32_t w     = std::min<uint32_t>(hdr.Width  ? hdr.Width  : texW, texW);
+    const uint32_t h     = std::min<uint32_t>(hdr.Height ? hdr.Height : texH, texH);
+    const uint32_t copyW = w & ~1u;
+    const uint32_t copyH = h & ~1u;
+    const uint32_t uvH   = copyH / 2u;
+
+    if (copyW == 0 || copyH == 0)
+      return;
+
+    const size_t ySize  = size_t(copyW) * copyH;
+    const size_t uvSize = size_t(copyW) * uvH;
+    const size_t total  = ySize + uvSize;
+
+    const uint32_t srcStride = hdr.Stride ? hdr.Stride : copyW;
+    const uint32_t srcScan   = hdr.Scanlines ? hdr.Scanlines : copyH;
+    const size_t srcUvOff    = size_t(srcStride) * srcScan;
+    if (hdr.DataSize < srcUvOff + size_t(srcStride) * uvH) {
+      LapisVaLog(m_debugLog,
+        "[LapisD3D11VA] UploadNv12Frame truncated: dataSize=%u need>=%zu",
+        hdr.DataSize, srcUvOff + size_t(srcStride) * uvH);
+      return;
+    }
+
+    // Create a host-visible staging DxvkBuffer with tightly packed Y + UV planes
+    DxvkBufferCreateInfo bufInfo = { };
+    bufInfo.size   = total;
+    bufInfo.usage  = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    bufInfo.stages = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    bufInfo.access = VK_ACCESS_TRANSFER_READ_BIT;
+
+    Rc<DxvkDevice> dxvkDevice = m_parent->GetDXVKDevice();
+    Rc<DxvkBuffer> staging = dxvkDevice->createBuffer(
+      bufInfo,
+      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+
+    uint8_t* dst = static_cast<uint8_t*>(staging->mapPtr(0));
+    if (srcStride == copyW) {
+      std::memcpy(dst, nv12, ySize);
+      std::memcpy(dst + ySize, nv12 + srcUvOff, uvSize);
+    } else {
+      for (uint32_t row = 0; row < copyH; ++row)
+        std::memcpy(dst + size_t(row) * copyW, nv12 + size_t(row) * srcStride, copyW);
+      for (uint32_t row = 0; row < uvH; ++row)
+        std::memcpy(dst + ySize + size_t(row) * copyW, nv12 + srcUvOff + size_t(row) * srcStride, copyW);
+    }
+
+    const VkFormat dstFmt = dstImage->info().format;
+    pImmCtx->EmitCs([
+      cDstImage  = dstImage,
+      cStaging   = staging,
+      cSlice     = slice,
+      cW         = copyW,
+      cH         = copyH,
+      cUvH       = uvH,
+      cUvOffset  = VkDeviceSize(ySize),
+      cDstFmt    = dstFmt
+    ] (DxvkContext* ctx) {
+      VkImageSubresourceLayers yLayer  = { VK_IMAGE_ASPECT_PLANE_0_BIT, 0, cSlice, 1 };
+      VkImageSubresourceLayers uvLayer = { VK_IMAGE_ASPECT_PLANE_1_BIT, 0, cSlice, 1 };
+      VkOffset3D zero = { 0, 0, 0 };
+
+      ctx->copyBufferToImage(
+        cDstImage, yLayer, zero, { cW, cH, 1 },
+        cStaging, 0, cW, cW * cH, cDstFmt);
+
+      ctx->copyBufferToImage(
+        cDstImage, uvLayer, zero, { cW / 2u, cUvH, 1 },
+        cStaging, cUvOffset, cW, cW * cUvH, cDstFmt);
+    });
+  }
+
+
+  void D3D11VideoDecoder::DrainFrames(D3D11ImmediateContext* pImmCtx, bool waitForOne) {
+    const int maxPolls = waitForOne ? 30 : 8;
+    for (int i = 0; i < maxPolls; ++i) {
+      LAPIS_VPU_SESSION_ID_REQ req = { m_sessionId };
+      DWORD bytesRet = 0;
+      BOOL ok = DeviceIoControl(
+        m_vpuHandle,
+        IOCTL_LAPIS_VPU_DEQUEUE_FRAME,
+        &req, sizeof(req),
+        m_frameIoBuf.data(), DWORD(m_frameIoBuf.size()),
+        &bytesRet, nullptr);
+
+      if (!ok || bytesRet < sizeof(LAPIS_VPU_FRAME_HDR))
+        break;
+
+      LAPIS_VPU_FRAME_HDR hdr;
+      std::memcpy(&hdr, m_frameIoBuf.data(), sizeof(hdr));
+
+      if (hdr.Status == LAPIS_VPU_FRAME_READY) {
+        const uint8_t* nv12 = m_frameIoBuf.data() + sizeof(LAPIS_VPU_FRAME_HDR);
+        Com<D3D11VideoDecoderOutputView> target;
+
+        auto it = m_pendingViews.find(hdr.Timestamp);
+        if (it != m_pendingViews.end()) {
+          target = it->second;
+          m_pendingViews.erase(it);
+        } else {
+          target = m_currentView;
+        }
+
+        if (target != nullptr)
+          UploadNv12Frame(pImmCtx, target.ptr(), hdr, nv12);
+
+        ++m_framesDecoded;
+        if (m_debugLog && (m_framesDecoded <= 5 || (m_framesDecoded % 30) == 0)) {
+          LapisVaLog(m_debugLog,
+            "[LapisD3D11VA] Dequeued frame #%llu ts=%llu %ux%u stride=%u scan=%u size=%u",
+            (unsigned long long)m_framesDecoded,
+            (unsigned long long)hdr.Timestamp,
+            hdr.Width, hdr.Height, hdr.Stride, hdr.Scanlines, hdr.DataSize);
+        }
+
+        if (waitForOne)
+          waitForOne = false; // Continue non-blocking drain for any extra ready frames
+        continue;
+      }
+
+      if (hdr.Status == LAPIS_VPU_FRAME_TRY_AGAIN) {
+        if (waitForOne) {
+          Sleep(2);
+          continue;
+        }
+        break;
+      }
+
+      // EOS / DRC / error
+      break;
+    }
+  }
+
+
+  HRESULT D3D11VideoDecoder::EndFrame(D3D11ImmediateContext* pImmCtx) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    if (m_vpuHandle == INVALID_HANDLE_VALUE || !m_streamOn || !m_currentView)
+      return E_UNEXPECTED;
+
+    if (m_subPicParamsSize < sizeof(lapis_va::LapisDXVA_PicParams_H264)
+     || m_subSliceCtrlSize < sizeof(lapis_va::LapisDXVA_Slice_H264_Short)
+     || m_subBitstreamSize == 0) {
+      LapisVaLog(m_debugLog,
+        "[LapisD3D11VA] EndFrame missing buffers: pp=%u sl=%u bs=%u",
+        m_subPicParamsSize, m_subSliceCtrlSize, m_subBitstreamSize);
+      m_currentView = nullptr;
+      return S_OK;
+    }
+
+    lapis_va::LapisDXVA_PicParams_H264 pp;
+    std::memcpy(&pp, m_picParamsBuf.data(), sizeof(pp));
+
+    const lapis_va::LapisDXVA_Qmatrix_H264* qmPtr = nullptr;
+    lapis_va::LapisDXVA_Qmatrix_H264 qm;
+    bool qmChanged = false;
+    if (m_subQmatrixSize >= sizeof(lapis_va::LapisDXVA_Qmatrix_H264)) {
+      std::memcpy(&qm, m_qmatrixBuf.data(), sizeof(qm));
+      qmPtr = &qm;
+      if (!m_haveLastQm || std::memcmp(&qm, &m_lastQm, sizeof(qm)) != 0) {
+        m_lastQm = qm;
+        m_haveLastQm = true;
+        qmChanged = true;
+      }
+    }
+
+    bool emitSpsPps = !m_haveLastPp
+                   || ParamsRequireSpsPps(pp, m_lastSpsPp)
+                   || qmChanged
+                   || (pp.IntraPicFlag != 0);
+    if (!m_haveLastPp || ParamsRequireSpsPps(pp, m_lastSpsPp)) {
+      m_lastSpsPp = pp;
+      m_haveLastPp = true;
+    }
+
+    size_t sliceCount = m_subSliceCtrlSize / sizeof(lapis_va::LapisDXVA_Slice_H264_Short);
+    const auto* slices = reinterpret_cast<const lapis_va::LapisDXVA_Slice_H264_Short*>(m_sliceCtrlBuf.data());
+
+    if (!lapis_va::AssembleH264AnnexBFrame(
+          pp, qmPtr, slices, sliceCount,
+          m_bitstreamBuf.data(), m_subBitstreamSize,
+          m_videoDesc.SampleWidth, m_videoDesc.SampleHeight,
+          emitSpsPps, m_annexBBuf)) {
+      m_currentView = nullptr;
+      return E_FAIL;
+    }
+
+    uint64_t ts = ++m_frameSeq;
+    m_pendingViews[ts] = m_currentView;
+
+    size_t submitSize = sizeof(LAPIS_VPU_SUBMIT_HDR) + m_annexBBuf.size();
+    if (m_ioBuf.size() < submitSize)
+      m_ioBuf.resize(submitSize);
+
+    LAPIS_VPU_SUBMIT_HDR hdr = { };
+    hdr.SessionId = m_sessionId;
+    hdr.Flags     = 0;
+    hdr.DataSize  = UINT32(m_annexBBuf.size());
+    hdr.Reserved  = 0;
+    hdr.Timestamp = ts;
+
+    std::memcpy(m_ioBuf.data(), &hdr, sizeof(hdr));
+    std::memcpy(m_ioBuf.data() + sizeof(hdr), m_annexBBuf.data(), m_annexBBuf.size());
+
+    BOOL ok = FALSE;
+    DWORD err = 0;
+    DWORD bytesRet = 0;
+    for (int attempt = 0; attempt < 25; ++attempt) {
+      ok = DeviceIoControl(
+        m_vpuHandle,
+        IOCTL_LAPIS_VPU_SUBMIT_BITSTREAM,
+        m_ioBuf.data(), DWORD(submitSize),
+        nullptr, 0,
+        &bytesRet, nullptr);
+      if (ok)
+        break;
+      err = GetLastError();
+      if (err != ERROR_BUSY)
+        break;
+      DrainFrames(pImmCtx, false);
+      Sleep(2);
+    }
+
+    if (!ok) {
+      LapisVaLog(m_debugLog,
+        "[LapisD3D11VA] SUBMIT_BITSTREAM failed ts=%llu size=%u err=%lu",
+        (unsigned long long)ts, hdr.DataSize, (unsigned long)err);
+      m_pendingViews.erase(ts);
+      m_currentView = nullptr;
+      return HRESULT_FROM_WIN32(err ? err : ERROR_GEN_FAILURE);
+    }
+
+    ++m_framesSubmitted;
+    if (m_debugLog && (m_framesSubmitted <= 5 || (m_framesSubmitted % 30) == 0)) {
+      LapisVaLog(m_debugLog,
+        "[LapisD3D11VA] Submitted frame #%llu ts=%llu annexb=%u slices=%zu spspps=%d",
+        (unsigned long long)m_framesSubmitted,
+        (unsigned long long)ts,
+        hdr.DataSize, sliceCount, emitSpsPps ? 1 : 0);
+    }
+
+    // Drain any ready frames (wait briefly on the latest frame for low-latency D3D11VA readback)
+    DrainFrames(pImmCtx, true);
+
+    m_currentView = nullptr;
+    return S_OK;
+  }
+
+}
