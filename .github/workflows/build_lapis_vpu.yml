@@ -129,7 +129,7 @@ jobs:
           & $link /nologo /DLL /MACHINE:ARM64 /DEF:vpu_src\LapisVpuEncMft.def `
             /LIBPATH:"$libUm" /LIBPATH:"$libUcrt" /LIBPATH:"$vcArmLib" `
             /OUT:"out_vpu\LapisVpuEncMft.dll" out_vpu\LapisVpuEncMft.obj `
-            kernel32.lib advapi32.lib ole32.lib oleaut32.lib mfplat.lib mfuuid.lib
+            kernel32.lib advapi32.lib ole32.lib oleaut32.lib mfplat.lib mfuuid.lib strmiids.lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $signtool = Get-ChildItem wdk_pkgs -Recurse -Filter "signtool.exe" | Where-Object { $_.FullName -match "x64" } | Select-Object -First 1
