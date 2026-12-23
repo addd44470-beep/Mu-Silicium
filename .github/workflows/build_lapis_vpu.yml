@@ -74,6 +74,12 @@ jobs:
             /Fo"out_vpu\lapis_vpu_hfi_gen2.obj" vpu_src\lapis_vpu_hfi_gen2.c
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+          & $cl /nologo /c /kernel /Zi /W4 /WX /wd4324 /wd4201 /wd4214 /wd4115 /O2 /Oi /GL `
+            /D "_ARM64_" /D "ARM64" /D "_WIN64" /D "NTDDI_VERSION=0x0A000010" /D "WINVER=0x0A00" /D "_WIN32_WINNT=0x0A00" `
+            /D "POOL_NX_OPTIN=1" /I "$incKmCrt" /I "$incKm" /I "$incShared" /I "$vcTools\include" /I "vpu_src" `
+            /Fo"out_vpu\lapis_venc_hfi.obj" vpu_src\lapis_venc_hfi.c
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
           $extraLibs = @()
           $searchLibs = @(Get-ChildItem "$libKm\*.lib" -ErrorAction SilentlyContinue) + @(Get-ChildItem "$vcArmLib\*.lib" -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(libvcruntime|vcruntime|libcmt|msvcrt|arm64|BufferOverflow)' })
           foreach ($sym in @("_InterlockedCompareExchange", "__security_push_cookie")) {
@@ -87,7 +93,7 @@ jobs:
 
           & $link /nologo /DRIVER /SUBSYSTEM:NATIVE,10.00 /MACHINE:ARM64 /ENTRY:GsDriverEntry /LTCG `
             /NODEFAULTLIB /INTEGRITYCHECK /OPT:REF /OPT:ICF /LIBPATH:"$libKm" `
-            /OUT:"out_vpu\LapisVpu.sys" out_vpu\LapisVpu.obj out_vpu\lapis_vpu_hfi_gen2.obj out_vpu\lapis_smc_arm64.obj `
+            /OUT:"out_vpu\LapisVpu.sys" out_vpu\LapisVpu.obj out_vpu\lapis_vpu_hfi_gen2.obj out_vpu\lapis_venc_hfi.obj out_vpu\lapis_smc_arm64.obj `
             ntoskrnl.lib hal.lib BufferOverflowFastFailK.lib @extraLibs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -114,6 +120,18 @@ jobs:
             kernel32.lib advapi32.lib ole32.lib mfplat.lib mfuuid.lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+          & $cl /nologo /c /Zi /W4 /WX /O2 /MT /EHsc `
+            /D "_ARM64_" /D "ARM64" /D "_WIN64" /D "NTDDI_VERSION=0x0A000010" /D "WINVER=0x0A00" /D "_WIN32_WINNT=0x0A00" `
+            /I "$incUcrt" /I "$incUm" /I "$incShared" /I "$vcTools\include" /I "vpu_src" `
+            /Fo"out_vpu\LapisVpuEncMft.obj" vpu_src\LapisVpuEncMft.cpp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & $link /nologo /DLL /MACHINE:ARM64 /DEF:vpu_src\LapisVpuEncMft.def `
+            /LIBPATH:"$libUm" /LIBPATH:"$libUcrt" /LIBPATH:"$vcArmLib" `
+            /OUT:"out_vpu\LapisVpuEncMft.dll" out_vpu\LapisVpuEncMft.obj `
+            kernel32.lib advapi32.lib ole32.lib oleaut32.lib mfplat.lib mfuuid.lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
           $signtool = Get-ChildItem wdk_pkgs -Recurse -Filter "signtool.exe" | Where-Object { $_.FullName -match "x64" } | Select-Object -First 1
           if (-not $signtool) { $signtool = Get-ChildItem wdk_pkgs -Recurse -Filter "signtool.exe" | Select-Object -First 1 }
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=LapisVpuTest2020" -CertStoreLocation "Cert:\CurrentUser\My" -NotBefore ([datetime]"2020-01-01T00:00:00") -NotAfter ([datetime]"2035-01-01T00:00:00")
@@ -131,3 +149,4 @@ jobs:
             out_vpu/LapisVpuTest2020.cer
             out_vpu/lapis_vpu_ctl.exe
             out_vpu/LapisVpuMft.dll
+            out_vpu/LapisVpuEncMft.dll
