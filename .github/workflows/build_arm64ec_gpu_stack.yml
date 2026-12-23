@@ -1,0 +1,168 @@
+name: Build ARM64EC GPU Stack (Native-Speed Turnip Vulkan 1.3 + DXVK for x64 Prism Games)
+
+on:
+  push:
+    paths:
+      - '.github/workflows/build_arm64ec_gpu_stack.yml'
+  workflow_dispatch:
+
+jobs:
+  build-turnip-arm64ec:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract Turnip WDDM2 overlay
+        run: |
+          mkdir -p turnip-overlay
+          unzip -o lapis_turnip_wddm2.zip -d turnip-overlay
+
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build flex bison glslang-tools \
+            python3-pip python3-mako python3-yaml python3-packaging \
+            xz-utils curl git
+          python3 -m pip install --break-system-packages --upgrade meson
+
+      - name: Install llvm-mingw 20261215 (arm64ec-w64-mingw32 UCRT)
+        run: |
+          TAG="20261215"
+          TAR="llvm-mingw-${TAG}-ucrt-ubuntu-22.04-x86_64.tar.xz"
+          curl -fSL -o "${TAR}" "https://github.com/mstorsjo/llvm-mingw/releases/download/${TAG}/${TAR}"
+          tar -xf "${TAR}" -C /opt
+          mv "/opt/llvm-mingw-${TAG}-ucrt-ubuntu-22.04-x86_64" /opt/llvm-mingw
+          echo "/opt/llvm-mingw/bin" >> "$GITHUB_PATH"
+          /opt/llvm-mingw/bin/arm64ec-w64-mingw32-clang --version
+
+      - name: Clone Mesa 24.3.4 & DirectX-Headers, apply Win32/D3DKMT Turnip patch
+        run: |
+          git clone --depth 1 --branch mesa-24.3.4 https://gitlab.freedesktop.org/mesa/mesa.git mesa-src
+          git clone --depth 1 --branch v1.614.1 https://github.com/microsoft/DirectX-Headers.git dxheaders
+          python3 turnip-overlay/patch_mesa_turnip_win32.py mesa-src turnip-overlay
+
+      - name: Configure & Build Turnip ARM64EC (vulkan_freedreno_arm64ec.dll)
+        run: |
+          DXINC="$PWD/dxheaders/include"
+          cat << EOF > cross-arm64ec-mingw.txt
+          [binaries]
+          c = '/opt/llvm-mingw/bin/arm64ec-w64-mingw32-clang'
+          cpp = '/opt/llvm-mingw/bin/arm64ec-w64-mingw32-clang++'
+          ar = '/opt/llvm-mingw/bin/arm64ec-w64-mingw32-ar'
+          strip = '/opt/llvm-mingw/bin/arm64ec-w64-mingw32-strip'
+          windres = '/opt/llvm-mingw/bin/arm64ec-w64-mingw32-windres'
+          dlltool = '/opt/llvm-mingw/bin/arm64ec-w64-mingw32-dlltool'
+
+          [built-in options]
+          c_args = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00', '-I${DXINC}']
+          cpp_args = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00', '-I${DXINC}']
+          c_link_args = ['-static-libgcc', '-Wl,-Bstatic', '-lpthread', '-Wl,-Bdynamic']
+          cpp_link_args = ['-static-libgcc', '-static-libstdc++', '-Wl,-Bstatic', '-lpthread', '-Wl,-Bdynamic']
+
+          [host_machine]
+          system = 'windows'
+          cpu_family = 'aarch64'
+          cpu = 'aarch64'
+          endian = 'little'
+          EOF
+          meson setup build-arm64ec mesa-src \
+            --cross-file cross-arm64ec-mingw.txt \
+            -Dbuildtype=release \
+            -Db_ndebug=true \
+            -Dplatforms=windows \
+            -Dvulkan-drivers=freedreno \
+            -Dfreedreno-kmds=d3dkmt \
+            -Dgallium-drivers= \
+            -Dglx=disabled \
+            -Degl=disabled \
+            -Dgles1=disabled \
+            -Dgles2=disabled \
+            -Dopengl=false \
+            -Dllvm=disabled \
+            -Dshared-glapi=disabled \
+            -Dshader-cache=disabled \
+            -Dzstd=disabled \
+            -Dzlib:default_library=static \
+            -Dlibunwind=disabled \
+            -Dlmsensors=disabled \
+            -Dvalgrind=disabled \
+            -Dxmlconfig=disabled \
+            -Dmicrosoft-clc=disabled
+          ninja -k 20 -C build-arm64ec src/freedreno/vulkan/libvulkan_freedreno.dll
+
+      - name: Stage vulkan_freedreno_arm64ec.dll & freedreno_icd.arm64ec.json
+        run: |
+          mkdir -p out-turnip-arm64ec
+          DLL=$(find build-arm64ec/src/freedreno/vulkan -maxdepth 2 -name '*vulkan_freedreno*.dll' | head -n 1)
+          cp "$DLL" out-turnip-arm64ec/vulkan_freedreno_arm64ec.dll
+          python3 mesa-src/src/vulkan/util/vk_icd_gen.py \
+            --api-version 1.3 \
+            --xml mesa-src/src/vulkan/registry/vk.xml \
+            --lib-path .\\vulkan_freedreno_arm64ec.dll \
+            --out out-turnip-arm64ec/freedreno_icd.x86_64.json
+          /opt/llvm-mingw/bin/llvm-readobj --file-headers --coff-load-config out-turnip-arm64ec/vulkan_freedreno_arm64ec.dll | head -n 45
+          /opt/llvm-mingw/bin/llvm-objdump -p out-turnip-arm64ec/vulkan_freedreno_arm64ec.dll | grep -E "DLL Name:|vk_icd" | head -n 40
+          ls -lh out-turnip-arm64ec/
+
+      - name: Upload Turnip ARM64EC artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: turnip-wddm2-arm64ec
+          path: out-turnip-arm64ec/
+
+  build-dxvk-arm64ec:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build glslang-tools python3-pip xz-utils curl git
+          python3 -m pip install --break-system-packages --upgrade meson
+
+      - name: Install llvm-mingw 20261215 (arm64ec-w64-mingw32 UCRT)
+        run: |
+          TAG="20261215"
+          TAR="llvm-mingw-${TAG}-ucrt-ubuntu-22.04-x86_64.tar.xz"
+          curl -fSL -o "${TAR}" "https://github.com/mstorsjo/llvm-mingw/releases/download/${TAG}/${TAR}"
+          tar -xf "${TAR}" -C /opt
+          mv "/opt/llvm-mingw-${TAG}-ucrt-ubuntu-22.04-x86_64" /opt/llvm-mingw
+          echo "/opt/llvm-mingw/bin" >> "$GITHUB_PATH"
+
+      - name: Clone & Build DXVK v2.5.3 ARM64EC
+        run: |
+          git clone --depth 1 --branch v2.5.3 --recursive https://github.com/doitsujin/dxvk.git dxvk-src
+          cat << EOF > cross-dxvk-arm64ec.txt
+          [binaries]
+          c = '/opt/llvm-mingw/bin/arm64ec-w64-mingw32-clang'
+          cpp = '/opt/llvm-mingw/bin/arm64ec-w64-mingw32-clang++'
+          ar = '/opt/llvm-mingw/bin/arm64ec-w64-mingw32-ar'
+          strip = '/opt/llvm-mingw/bin/arm64ec-w64-mingw32-strip'
+          windres = '/opt/llvm-mingw/bin/arm64ec-w64-mingw32-windres'
+
+          [built-in options]
+          c_args = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00']
+          cpp_args = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00']
+          c_link_args = ['-static']
+          cpp_link_args = ['-static']
+
+          [host_machine]
+          system = 'windows'
+          cpu_family = 'aarch64'
+          cpu = 'aarch64'
+          endian = 'little'
+          EOF
+          meson setup build-dxvk dxvk-src --cross-file cross-dxvk-arm64ec.txt --buildtype=release --strip \
+            -Denable_d3d8=false -Denable_d3d9=true -Denable_d3d10=true -Denable_d3d11=true -Denable_dxgi=true
+          ninja -k 20 -C build-dxvk
+          mkdir -p out-dxvk-arm64ec
+          find build-dxvk/src -name '*.dll' -exec cp -v {} out-dxvk-arm64ec/ \;
+          /opt/llvm-mingw/bin/llvm-readobj --file-headers out-dxvk-arm64ec/d3d11.dll | head -n 20
+          ls -lh out-dxvk-arm64ec/
+
+      - name: Upload DXVK ARM64EC artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dxvk-d3d11-arm64ec
+          path: out-dxvk-arm64ec/
