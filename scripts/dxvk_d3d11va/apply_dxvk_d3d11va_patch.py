@@ -39,6 +39,8 @@ def main() -> None:
         "lapis_vpu_ioctl.h",
         "lapis_h264_annexb.h",
         "lapis_h264_annexb.cpp",
+        "lapis_hevc_annexb.h",
+        "lapis_hevc_annexb.cpp",
         "lapis_d3d11_video_decoder.h",
         "lapis_d3d11_video_decoder.cpp",
     ]:
@@ -56,6 +58,7 @@ def main() -> None:
         "  'd3d11_video.cpp',\n",
         "  'd3d11_video.cpp',\n"
         "  'lapis_h264_annexb.cpp',\n"
+        "  'lapis_hevc_annexb.cpp',\n"
         "  'lapis_d3d11_video_decoder.cpp',\n",
         "meson.build d3d11_src",
     )
@@ -184,7 +187,7 @@ def main() -> None:
         r"Logger::err\(\"D3D11VideoDevice::GetVideoDecoderProfileCount: Stub\"\);\s*"
         r"return 0;\s*\}",
         "  UINT STDMETHODCALLTYPE D3D11VideoDevice::GetVideoDecoderProfileCount() {\n"
-        "    return 1;\n"
+        "    return 2;\n"
         "  }",
         "GetVideoDecoderProfileCount",
     )
@@ -201,10 +204,15 @@ def main() -> None:
         "          GUID*                                         pDecoderProfile) {\n"
         "    if (!pDecoderProfile)\n"
         "      return E_INVALIDARG;\n"
-        "    if (Index != 0)\n"
-        "      return E_INVALIDARG;\n"
-        "    *pDecoderProfile = LAPIS_DXVA2_ModeH264_VLD_NoFGT;\n"
-        "    return S_OK;\n"
+        "    if (Index == 0) {\n"
+        "      *pDecoderProfile = LAPIS_DXVA2_ModeH264_VLD_NoFGT;\n"
+        "      return S_OK;\n"
+        "    }\n"
+        "    if (Index == 1) {\n"
+        "      *pDecoderProfile = LAPIS_DXVA2_ModeHEVC_VLD_Main;\n"
+        "      return S_OK;\n"
+        "    }\n"
+        "    return E_INVALIDARG;\n"
         "  }",
         "GetVideoDecoderProfile",
     )
@@ -223,8 +231,9 @@ def main() -> None:
         "          BOOL*                                         pSupported) {\n"
         "    if (!pDecoderProfile || !pSupported)\n"
         "      return E_INVALIDARG;\n"
-        "    *pSupported = (*pDecoderProfile == LAPIS_DXVA2_ModeH264_VLD_NoFGT\n"
-        "                && Format == DXGI_FORMAT_NV12) ? TRUE : FALSE;\n"
+        "    *pSupported = ((*pDecoderProfile == LAPIS_DXVA2_ModeH264_VLD_NoFGT\n"
+        "                   || *pDecoderProfile == LAPIS_DXVA2_ModeHEVC_VLD_Main)\n"
+        "                   && Format == DXGI_FORMAT_NV12) ? TRUE : FALSE;\n"
         "    return S_OK;\n"
         "  }",
         "CheckVideoDecoderFormat",
@@ -242,7 +251,8 @@ def main() -> None:
         "          UINT*                                         pCount) {\n"
         "    if (!pDesc || !pCount)\n"
         "      return E_INVALIDARG;\n"
-        "    if (pDesc->Guid == LAPIS_DXVA2_ModeH264_VLD_NoFGT\n"
+        "    if ((pDesc->Guid == LAPIS_DXVA2_ModeH264_VLD_NoFGT\n"
+        "      || pDesc->Guid == LAPIS_DXVA2_ModeHEVC_VLD_Main)\n"
         "     && pDesc->OutputFormat == DXGI_FORMAT_NV12) {\n"
         "      *pCount = 1;\n"
         "    } else {\n"
@@ -268,7 +278,8 @@ def main() -> None:
         "    if (!pDesc || !pConfig)\n"
         "      return E_INVALIDARG;\n"
         "    if (Index != 0\n"
-        "     || pDesc->Guid != LAPIS_DXVA2_ModeH264_VLD_NoFGT\n"
+        "     || (pDesc->Guid != LAPIS_DXVA2_ModeH264_VLD_NoFGT\n"
+        "      && pDesc->Guid != LAPIS_DXVA2_ModeHEVC_VLD_Main)\n"
         "     || pDesc->OutputFormat != DXGI_FORMAT_NV12)\n"
         "      return E_INVALIDARG;\n"
         "    std::memset(pConfig, 0, sizeof(*pConfig));\n"
@@ -289,6 +300,25 @@ def main() -> None:
     vid_path = os.path.join(d3d11_dir, "d3d11_video.cpp")
     with open(vid_path, "r", encoding="utf-8") as f:
         vid = f.read()
+
+    vid = replace_once(
+        vid,
+        "      case D3D11_VPIV_DIMENSION_TEXTURE2D:\n"
+        "        viewInfo.viewType   = VK_IMAGE_VIEW_TYPE_2D;\n"
+        "        viewInfo.mipIndex   = m_desc.Texture2D.MipSlice;\n"
+        "        viewInfo.mipCount   = 1;\n"
+        "        viewInfo.layerIndex = 0;\n"
+        "        viewInfo.layerCount = 1;\n"
+        "        break;\n",
+        "      case D3D11_VPIV_DIMENSION_TEXTURE2D:\n"
+        "        viewInfo.viewType   = VK_IMAGE_VIEW_TYPE_2D;\n"
+        "        viewInfo.mipIndex   = m_desc.Texture2D.MipSlice;\n"
+        "        viewInfo.mipCount   = 1;\n"
+        "        viewInfo.layerIndex = m_desc.Texture2D.ArraySlice;\n"
+        "        viewInfo.layerCount = 1;\n"
+        "        break;\n",
+        "D3D11VideoProcessorInputView ArraySlice",
+    )
 
     vid = replace_once(
         vid,
@@ -353,7 +383,7 @@ def main() -> None:
         "    (void)pKey;\n"
         "    if (!pDecoder)\n"
         "      return E_INVALIDARG;\n"
-        "    return static_cast<D3D11VideoDecoder*>(pDecoder)->BeginFrame(pView);\n"
+        "    return static_cast<D3D11VideoDecoder*>(pDecoder)->BeginFrame(m_ctx, pView);\n"
         "  }",
         "DecoderBeginFrame",
     )

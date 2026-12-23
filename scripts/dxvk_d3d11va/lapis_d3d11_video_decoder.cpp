@@ -61,6 +61,31 @@ namespace dxvk {
           || a.redundant_pic_cnt_present_flag != b.redundant_pic_cnt_present_flag;
     }
 
+    static bool HevcParamsRequireSets(
+      const lapis_va::LapisDXVA_PicParams_HEVC& a,
+      const lapis_va::LapisDXVA_PicParams_HEVC& b) {
+      return a.PicWidthInMinCbsY != b.PicWidthInMinCbsY
+          || a.PicHeightInMinCbsY != b.PicHeightInMinCbsY
+          || a.wFormatAndSequenceInfoFlags != b.wFormatAndSequenceInfoFlags
+          || a.sps_max_dec_pic_buffering_minus1 != b.sps_max_dec_pic_buffering_minus1
+          || a.log2_min_luma_coding_block_size_minus3 != b.log2_min_luma_coding_block_size_minus3
+          || a.log2_diff_max_min_luma_coding_block_size != b.log2_diff_max_min_luma_coding_block_size
+          || a.log2_min_transform_block_size_minus2 != b.log2_min_transform_block_size_minus2
+          || a.log2_diff_max_min_transform_block_size != b.log2_diff_max_min_transform_block_size
+          || a.max_transform_hierarchy_depth_inter != b.max_transform_hierarchy_depth_inter
+          || a.max_transform_hierarchy_depth_intra != b.max_transform_hierarchy_depth_intra
+          || a.num_ref_idx_l0_default_active_minus1 != b.num_ref_idx_l0_default_active_minus1
+          || a.num_ref_idx_l1_default_active_minus1 != b.num_ref_idx_l1_default_active_minus1
+          || a.init_qp_minus26 != b.init_qp_minus26
+          || a.dwCodingParamToolFlags != b.dwCodingParamToolFlags
+          || a.pps_cb_qp_offset != b.pps_cb_qp_offset
+          || a.pps_cr_qp_offset != b.pps_cr_qp_offset
+          || a.num_tile_columns_minus1 != b.num_tile_columns_minus1
+          || a.num_tile_rows_minus1 != b.num_tile_rows_minus1
+          || a.pps_beta_offset_div2 != b.pps_beta_offset_div2
+          || a.pps_tc_offset_div2 != b.pps_tc_offset_div2;
+    }
+
   } // namespace
 
 
@@ -135,15 +160,23 @@ namespace dxvk {
     m_videoDesc(*pVideoDesc),
     m_config(*pConfig),
     m_debugLog(IsLapisD3d11vaDebugEnabled()) {
-    if (m_videoDesc.Guid != LAPIS_DXVA2_ModeH264_VLD_NoFGT)
-      throw DxvkError("D3D11VideoDecoder: only H264_VLD_NOFGT is supported in Phase 1");
+    if (m_videoDesc.Guid == LAPIS_DXVA2_ModeH264_VLD_NoFGT) {
+      m_vpuCodec = 1; // AVC / H.264
+    } else if (m_videoDesc.Guid == LAPIS_DXVA2_ModeHEVC_VLD_Main) {
+      m_vpuCodec = 3; // HEVC Main
+    } else {
+      throw DxvkError("D3D11VideoDecoder: unsupported decode profile");
+    }
     if (m_videoDesc.OutputFormat != DXGI_FORMAT_NV12)
       throw DxvkError("D3D11VideoDecoder: only DXGI_FORMAT_NV12 output is supported");
     if (m_videoDesc.SampleWidth == 0 || m_videoDesc.SampleHeight == 0)
       throw DxvkError("D3D11VideoDecoder: invalid dimensions");
 
     // Pre-allocate staging buffers
-    m_picParamsBuf.resize(sizeof(lapis_va::LapisDXVA_PicParams_H264), 0);
+    size_t ppSize = (m_vpuCodec == 3)
+      ? sizeof(lapis_va::LapisDXVA_PicParams_HEVC)
+      : sizeof(lapis_va::LapisDXVA_PicParams_H264);
+    m_picParamsBuf.resize(std::max<size_t>(ppSize, sizeof(lapis_va::LapisDXVA_PicParams_H264)), 0);
     m_qmatrixBuf.resize(sizeof(lapis_va::LapisDXVA_Qmatrix_H264), 0);
     m_sliceCtrlBuf.resize(sizeof(lapis_va::LapisDXVA_Slice_H264_Short) * 256, 0);
     m_bitstreamBuf.resize(4u * 1024u * 1024u, 0);
@@ -178,7 +211,7 @@ namespace dxvk {
     }
 
     LAPIS_VPU_OPEN_REQ openReq = { };
-    openReq.Codec       = 1; // AVC / H.264
+    openReq.Codec       = m_vpuCodec;
     openReq.Width       = m_videoDesc.SampleWidth;
     openReq.Height      = m_videoDesc.SampleHeight;
     openReq.ColorFormat = 1; // NV12
@@ -217,8 +250,8 @@ namespace dxvk {
 
     m_streamOn = true;
     LapisVaLog(m_debugLog,
-      "[LapisD3D11VA] Opened H264 session=%u %ux%u stride=%u scan=%u minOut=%u",
-      m_sessionId, m_videoDesc.SampleWidth, m_videoDesc.SampleHeight,
+      "[LapisD3D11VA] Opened codec=%u session=%u %ux%u stride=%u scan=%u minOut=%u",
+      m_vpuCodec, m_sessionId, m_videoDesc.SampleWidth, m_videoDesc.SampleHeight,
       openResp.Stride, openResp.Scanlines, openResp.MinOutBuffers);
   }
 
@@ -305,10 +338,15 @@ namespace dxvk {
   }
 
 
-  HRESULT D3D11VideoDecoder::BeginFrame(ID3D11VideoDecoderOutputView* pView) {
+  HRESULT D3D11VideoDecoder::BeginFrame(
+          D3D11ImmediateContext*          pImmCtx,
+          ID3D11VideoDecoderOutputView*   pView) {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (!pView)
       return E_INVALIDARG;
+
+    if (!m_pendingViews.empty())
+      DrainFrames(pImmCtx, 0);
 
     m_currentView      = static_cast<D3D11VideoDecoderOutputView*>(pView);
     m_subPicParamsSize = 0;
@@ -469,9 +507,9 @@ namespace dxvk {
   }
 
 
-  void D3D11VideoDecoder::DrainFrames(D3D11ImmediateContext* pImmCtx, bool waitForOne) {
-    const int maxPolls = waitForOne ? 30 : 8;
-    for (int i = 0; i < maxPolls; ++i) {
+  void D3D11VideoDecoder::DrainFrames(D3D11ImmediateContext* pImmCtx, int maxPolls) {
+    int pollsLeft = maxPolls;
+    for (int iter = 0; iter < 16 + maxPolls; ++iter) {
       LAPIS_VPU_SESSION_ID_REQ req = { m_sessionId };
       DWORD bytesRet = 0;
       BOOL ok = DeviceIoControl(
@@ -511,13 +549,13 @@ namespace dxvk {
             hdr.Width, hdr.Height, hdr.Stride, hdr.Scanlines, hdr.DataSize);
         }
 
-        if (waitForOne)
-          waitForOne = false; // Continue non-blocking drain for any extra ready frames
+        pollsLeft = 0; // Got at least one frame; keep draining non-blockingly
         continue;
       }
 
       if (hdr.Status == LAPIS_VPU_FRAME_TRY_AGAIN) {
-        if (waitForOne) {
+        if (pollsLeft > 0) {
+          --pollsLeft;
           Sleep(2);
           continue;
         }
@@ -536,49 +574,76 @@ namespace dxvk {
     if (m_vpuHandle == INVALID_HANDLE_VALUE || !m_streamOn || m_currentView == nullptr)
       return E_UNEXPECTED;
 
-    if (m_subPicParamsSize < sizeof(lapis_va::LapisDXVA_PicParams_H264)
+    const UINT minPpSize = (m_vpuCodec == 3)
+      ? UINT(sizeof(lapis_va::LapisDXVA_PicParams_HEVC))
+      : UINT(sizeof(lapis_va::LapisDXVA_PicParams_H264));
+
+    if (m_subPicParamsSize < minPpSize
      || m_subSliceCtrlSize < sizeof(lapis_va::LapisDXVA_Slice_H264_Short)
      || m_subBitstreamSize == 0) {
       LapisVaLog(m_debugLog,
-        "[LapisD3D11VA] EndFrame missing buffers: pp=%u sl=%u bs=%u",
-        m_subPicParamsSize, m_subSliceCtrlSize, m_subBitstreamSize);
+        "[LapisD3D11VA] EndFrame missing buffers: codec=%u pp=%u need=%u sl=%u bs=%u",
+        m_vpuCodec, m_subPicParamsSize, minPpSize, m_subSliceCtrlSize, m_subBitstreamSize);
       m_currentView = nullptr;
       return S_OK;
     }
 
-    lapis_va::LapisDXVA_PicParams_H264 pp;
-    std::memcpy(&pp, m_picParamsBuf.data(), sizeof(pp));
+    size_t sliceCount = m_subSliceCtrlSize / sizeof(lapis_va::LapisDXVA_Slice_H264_Short);
+    const auto* slices = reinterpret_cast<const lapis_va::LapisDXVA_Slice_H264_Short*>(m_sliceCtrlBuf.data());
+    bool emitParamSets = false;
+    bool assembled = false;
 
-    const lapis_va::LapisDXVA_Qmatrix_H264* qmPtr = nullptr;
-    lapis_va::LapisDXVA_Qmatrix_H264 qm;
-    bool qmChanged = false;
-    if (m_subQmatrixSize >= sizeof(lapis_va::LapisDXVA_Qmatrix_H264)) {
-      std::memcpy(&qm, m_qmatrixBuf.data(), sizeof(qm));
-      qmPtr = &qm;
-      if (!m_haveLastQm || std::memcmp(&qm, &m_lastQm, sizeof(qm)) != 0) {
-        m_lastQm = qm;
-        m_haveLastQm = true;
-        qmChanged = true;
+    if (m_vpuCodec == 3) {
+      lapis_va::LapisDXVA_PicParams_HEVC pp;
+      std::memcpy(&pp, m_picParamsBuf.data(), sizeof(pp));
+      emitParamSets = !m_haveLastPp
+                   || HevcParamsRequireSets(pp, m_lastHevcPp)
+                   || (pp.IrapPicFlag != 0)
+                   || (pp.IdrPicFlag != 0)
+                   || (pp.IntraPicFlag != 0);
+      if (!m_haveLastPp || HevcParamsRequireSets(pp, m_lastHevcPp)) {
+        m_lastHevcPp = pp;
+        m_haveLastPp = true;
       }
-    }
+      assembled = lapis_va::AssembleHevcAnnexBFrame(
+        pp, slices, sliceCount,
+        m_bitstreamBuf.data(), m_subBitstreamSize,
+        m_videoDesc.SampleWidth, m_videoDesc.SampleHeight,
+        emitParamSets, m_annexBBuf);
+    } else {
+      lapis_va::LapisDXVA_PicParams_H264 pp;
+      std::memcpy(&pp, m_picParamsBuf.data(), sizeof(pp));
 
-    bool emitSpsPps = !m_haveLastPp
+      const lapis_va::LapisDXVA_Qmatrix_H264* qmPtr = nullptr;
+      lapis_va::LapisDXVA_Qmatrix_H264 qm;
+      bool qmChanged = false;
+      if (m_subQmatrixSize >= sizeof(lapis_va::LapisDXVA_Qmatrix_H264)) {
+        std::memcpy(&qm, m_qmatrixBuf.data(), sizeof(qm));
+        qmPtr = &qm;
+        if (!m_haveLastQm || std::memcmp(&qm, &m_lastQm, sizeof(qm)) != 0) {
+          m_lastQm = qm;
+          m_haveLastQm = true;
+          qmChanged = true;
+        }
+      }
+
+      emitParamSets = !m_haveLastPp
                    || ParamsRequireSpsPps(pp, m_lastSpsPp)
                    || qmChanged
                    || (pp.IntraPicFlag != 0);
-    if (!m_haveLastPp || ParamsRequireSpsPps(pp, m_lastSpsPp)) {
-      m_lastSpsPp = pp;
-      m_haveLastPp = true;
+      if (!m_haveLastPp || ParamsRequireSpsPps(pp, m_lastSpsPp)) {
+        m_lastSpsPp = pp;
+        m_haveLastPp = true;
+      }
+
+      assembled = lapis_va::AssembleH264AnnexBFrame(
+        pp, qmPtr, slices, sliceCount,
+        m_bitstreamBuf.data(), m_subBitstreamSize,
+        m_videoDesc.SampleWidth, m_videoDesc.SampleHeight,
+        emitParamSets, m_annexBBuf);
     }
 
-    size_t sliceCount = m_subSliceCtrlSize / sizeof(lapis_va::LapisDXVA_Slice_H264_Short);
-    const auto* slices = reinterpret_cast<const lapis_va::LapisDXVA_Slice_H264_Short*>(m_sliceCtrlBuf.data());
-
-    if (!lapis_va::AssembleH264AnnexBFrame(
-          pp, qmPtr, slices, sliceCount,
-          m_bitstreamBuf.data(), m_subBitstreamSize,
-          m_videoDesc.SampleWidth, m_videoDesc.SampleHeight,
-          emitSpsPps, m_annexBBuf)) {
+    if (!assembled) {
       m_currentView = nullptr;
       return E_FAIL;
     }
@@ -615,7 +680,7 @@ namespace dxvk {
       err = GetLastError();
       if (err != ERROR_BUSY)
         break;
-      DrainFrames(pImmCtx, false);
+      DrainFrames(pImmCtx, 0);
       Sleep(2);
     }
 
@@ -631,14 +696,18 @@ namespace dxvk {
     ++m_framesSubmitted;
     if (m_debugLog && (m_framesSubmitted <= 5 || (m_framesSubmitted % 30) == 0)) {
       LapisVaLog(m_debugLog,
-        "[LapisD3D11VA] Submitted frame #%llu ts=%llu annexb=%u slices=%zu spspps=%d",
-        (unsigned long long)m_framesSubmitted,
+        "[LapisD3D11VA] Submitted frame #%llu codec=%u ts=%llu annexb=%u slices=%zu psets=%d",
+        (unsigned long long)m_framesSubmitted, m_vpuCodec,
         (unsigned long long)ts,
-        hdr.DataSize, sliceCount, emitSpsPps ? 1 : 0);
+        hdr.DataSize, sliceCount, emitParamSets ? 1 : 0);
     }
 
-    // Drain any ready frames (wait briefly on the latest frame for low-latency D3D11VA readback)
-    DrainFrames(pImmCtx, true);
+    // Adaptive drain: short wait on low queue depth (IPPP), non-blocking mid-pipeline,
+    // longer wait when backpressured (>=6 pending views).
+    int waitPolls = (m_pendingViews.size() <= 2) ? 5
+                  : (m_pendingViews.size() >= 6) ? 15
+                  : 0;
+    DrainFrames(pImmCtx, waitPolls);
 
     m_currentView = nullptr;
     return S_OK;

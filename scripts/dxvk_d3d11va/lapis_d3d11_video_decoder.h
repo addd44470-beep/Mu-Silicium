@@ -9,6 +9,7 @@
 #include "d3d11_device.h"
 #include "d3d11_texture.h"
 #include "lapis_h264_annexb.h"
+#include "lapis_hevc_annexb.h"
 #include "lapis_vpu_ioctl.h"
 
 namespace dxvk {
@@ -16,6 +17,11 @@ namespace dxvk {
   // {1B81BE68-A0C7-11D3-B984-00C04F2E73C5} = D3D11_DECODER_PROFILE_H264_VLD_NOFGT
   static const GUID LAPIS_DXVA2_ModeH264_VLD_NoFGT = {
     0x1b81be68, 0xa0c7, 0x11d3, { 0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5 }
+  };
+
+  // {5B11D51B-2F4C-4452-BCC3-09F2A1160CC0} = D3D11_DECODER_PROFILE_HEVC_VLD_MAIN
+  static const GUID LAPIS_DXVA2_ModeHEVC_VLD_Main = {
+    0x5b11d51b, 0x2f4c, 0x4452, { 0xbc, 0xc3, 0x09, 0xf2, 0xa1, 0x16, 0x0c, 0xc0 }
   };
 
   // {1B81BE91-A0C7-11D3-B984-00C04F2E73C5} = DXVA_NoEncrypt
@@ -87,6 +93,7 @@ namespace dxvk {
             HANDLE*                         pDriverHandle);
 
     HRESULT BeginFrame(
+            D3D11ImmediateContext*          pImmCtx,
             ID3D11VideoDecoderOutputView*   pView);
 
     HRESULT GetBuffer(
@@ -108,7 +115,7 @@ namespace dxvk {
 
     void OpenVpuSession();
     void CloseVpuSession();
-    void DrainFrames(D3D11ImmediateContext* pImmCtx, bool waitForOne);
+    void DrainFrames(D3D11ImmediateContext* pImmCtx, int maxPolls);
     void UploadNv12Frame(
             D3D11ImmediateContext*          pImmCtx,
             D3D11VideoDecoderOutputView*    pView,
@@ -122,14 +129,16 @@ namespace dxvk {
 
     std::mutex m_mutex;
     HANDLE     m_vpuHandle   = INVALID_HANDLE_VALUE;
+    UINT32     m_vpuCodec    = 1; // 1=AVC, 3=HEVC
     UINT32     m_sessionId   = 0;
     bool       m_streamOn    = false;
 
     uint64_t   m_frameSeq    = 0;
     bool       m_haveLastPp  = false;
-    lapis_va::LapisDXVA_PicParams_H264 m_lastSpsPp = { };
+    lapis_va::LapisDXVA_PicParams_H264 m_lastSpsPp  = { };
+    lapis_va::LapisDXVA_PicParams_HEVC m_lastHevcPp = { };
     bool       m_haveLastQm  = false;
-    lapis_va::LapisDXVA_Qmatrix_H264   m_lastQm    = { };
+    lapis_va::LapisDXVA_Qmatrix_H264   m_lastQm     = { };
 
     Com<D3D11VideoDecoderOutputView> m_currentView;
     std::unordered_map<uint64_t, Com<D3D11VideoDecoderOutputView>> m_pendingViews;

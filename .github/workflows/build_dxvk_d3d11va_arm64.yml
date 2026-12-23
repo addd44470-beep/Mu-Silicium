@@ -75,6 +75,7 @@ jobs:
             -Iscripts/dxvk_d3d11va \
             scripts/dxvk_d3d11va/test_d3d11va_h264.cpp \
             scripts/dxvk_d3d11va/lapis_h264_annexb.cpp \
+            scripts/dxvk_d3d11va/lapis_hevc_annexb.cpp \
             -o test_d3d11va_h264.exe \
             -lole32 -luuid
 
