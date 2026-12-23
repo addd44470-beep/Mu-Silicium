@@ -69,7 +69,7 @@ jobs:
             -Degl=disabled \
             -Dglx=disabled \
             -Dllvm=disabled \
-            -Dshared-glapi=enabled \
+            -Dshared-glapi=disabled \
             -Dshader-cache=disabled \
             -Dzstd=disabled \
             -Dzlib:default_library=static \
@@ -83,7 +83,7 @@ jobs:
       - name: Stage Zink OpenGL ARM64 outputs
         run: |
           mkdir -p out-zink
-          find build-zink/src/gallium/targets -name '*.dll' -exec cp -v {} out-zink/ \;
+          find build-zink/src -name '*.dll' -exec cp -v {} out-zink/ \;
           for f in out-zink/*.dll; do
             echo "=== $f ==="
             /opt/llvm-mingw/bin/llvm-objdump -p "$f" | grep -E "DLL Name:|DrvCreate" | head -n 25 || true
