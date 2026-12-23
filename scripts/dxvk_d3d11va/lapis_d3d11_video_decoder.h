@@ -24,6 +24,11 @@ namespace dxvk {
     0x5b11d51b, 0x2f4c, 0x4452, { 0xbc, 0xc3, 0x09, 0xf2, 0xa1, 0x16, 0x0c, 0xc0 }
   };
 
+  // {463707F8-A1D0-4585-876D-83AA6D60B89E} = D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0
+  static const GUID LAPIS_DXVA2_ModeVP9_VLD_Profile0 = {
+    0x463707f8, 0xa1d0, 0x4585, { 0x87, 0x6d, 0x83, 0xaa, 0x6d, 0x60, 0xb8, 0x9e }
+  };
+
   // {1B81BE91-A0C7-11D3-B984-00C04F2E73C5} = DXVA_NoEncrypt
   static const GUID LAPIS_DXVA_NoEncrypt = {
     0x1b81be91, 0xa0c7, 0x11d3, { 0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5 }
@@ -129,7 +134,7 @@ namespace dxvk {
 
     std::mutex m_mutex;
     HANDLE     m_vpuHandle   = INVALID_HANDLE_VALUE;
-    UINT32     m_vpuCodec    = 1; // 1=AVC, 3=HEVC
+    UINT32     m_vpuCodec    = 1; // 1=AVC, 3=HEVC, 5=VP9
     UINT32     m_sessionId   = 0;
     bool       m_streamOn    = false;
 

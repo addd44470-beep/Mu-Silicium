@@ -164,6 +164,8 @@ namespace dxvk {
       m_vpuCodec = 1; // AVC / H.264
     } else if (m_videoDesc.Guid == LAPIS_DXVA2_ModeHEVC_VLD_Main) {
       m_vpuCodec = 3; // HEVC Main
+    } else if (m_videoDesc.Guid == LAPIS_DXVA2_ModeVP9_VLD_Profile0) {
+      m_vpuCodec = 5; // VP9 Profile 0
     } else {
       throw DxvkError("D3D11VideoDecoder: unsupported decode profile");
     }
@@ -556,7 +558,7 @@ namespace dxvk {
       if (hdr.Status == LAPIS_VPU_FRAME_TRY_AGAIN) {
         if (pollsLeft > 0) {
           --pollsLeft;
-          Sleep(2);
+          Sleep(1);
           continue;
         }
         break;
@@ -576,10 +578,12 @@ namespace dxvk {
 
     const UINT minPpSize = (m_vpuCodec == 3)
       ? UINT(sizeof(lapis_va::LapisDXVA_PicParams_HEVC))
-      : UINT(sizeof(lapis_va::LapisDXVA_PicParams_H264));
+      : (m_vpuCodec == 5)
+        ? 0u
+        : UINT(sizeof(lapis_va::LapisDXVA_PicParams_H264));
 
     if (m_subPicParamsSize < minPpSize
-     || m_subSliceCtrlSize < sizeof(lapis_va::LapisDXVA_Slice_H264_Short)
+     || (m_vpuCodec != 5 && m_subSliceCtrlSize < sizeof(lapis_va::LapisDXVA_Slice_H264_Short))
      || m_subBitstreamSize == 0) {
       LapisVaLog(m_debugLog,
         "[LapisD3D11VA] EndFrame missing buffers: codec=%u pp=%u need=%u sl=%u bs=%u",
@@ -593,7 +597,22 @@ namespace dxvk {
     bool emitParamSets = false;
     bool assembled = false;
 
-    if (m_vpuCodec == 3) {
+    if (m_vpuCodec == 5) {
+      // VP9 DXVA2 already supplies the complete raw frame (uncompressed hdr + compressed hdr + tiles)
+      m_annexBBuf.clear();
+      if (sliceCount > 0) {
+        size_t off = slices[0].BSNALunitDataLocation;
+        size_t len = slices[0].SliceBytesInBuffer;
+        if (off < m_subBitstreamSize && len > 0) {
+          if (off + len > m_subBitstreamSize)
+            len = m_subBitstreamSize - off;
+          m_annexBBuf.assign(m_bitstreamBuf.data() + off, m_bitstreamBuf.data() + off + len);
+        }
+      }
+      if (m_annexBBuf.empty())
+        m_annexBBuf.assign(m_bitstreamBuf.data(), m_bitstreamBuf.data() + m_subBitstreamSize);
+      assembled = !m_annexBBuf.empty();
+    } else if (m_vpuCodec == 3) {
       lapis_va::LapisDXVA_PicParams_HEVC pp;
       std::memcpy(&pp, m_picParamsBuf.data(), sizeof(pp));
       emitParamSets = !m_haveLastPp
@@ -651,6 +670,16 @@ namespace dxvk {
     uint64_t ts = ++m_frameSeq;
     m_pendingViews[ts] = m_currentView;
 
+    // Evict stale pending entries (e.g., VP9 show_frame=0 alt-ref frames recycled by kernel)
+    if (m_pendingViews.size() > 16) {
+      for (auto it = m_pendingViews.begin(); it != m_pendingViews.end(); ) {
+        if (it->first + 16 < ts)
+          it = m_pendingViews.erase(it);
+        else
+          ++it;
+      }
+    }
+
     size_t submitSize = sizeof(LAPIS_VPU_SUBMIT_HDR) + m_annexBBuf.size();
     if (m_ioBuf.size() < submitSize)
       m_ioBuf.resize(submitSize);
@@ -681,7 +710,7 @@ namespace dxvk {
       if (err != ERROR_BUSY)
         break;
       DrainFrames(pImmCtx, 0);
-      Sleep(2);
+      Sleep(1);
     }
 
     if (!ok) {
@@ -702,10 +731,9 @@ namespace dxvk {
         hdr.DataSize, sliceCount, emitParamSets ? 1 : 0);
     }
 
-    // Adaptive drain: short wait on low queue depth (IPPP), non-blocking mid-pipeline,
-    // longer wait when backpressured (>=6 pending views).
-    int waitPolls = (m_pendingViews.size() <= 2) ? 5
-                  : (m_pendingViews.size() >= 6) ? 15
+    // Non-blocking mid-stream for max throughput; wait briefly only on startup or backpressure.
+    int waitPolls = (m_framesSubmitted == 1) ? 8
+                  : (m_pendingViews.size() >= 6) ? 4
                   : 0;
     DrainFrames(pImmCtx, waitPolls);
 

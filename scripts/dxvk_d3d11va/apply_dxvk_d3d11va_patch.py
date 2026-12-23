@@ -187,7 +187,7 @@ def main() -> None:
         r"Logger::err\(\"D3D11VideoDevice::GetVideoDecoderProfileCount: Stub\"\);\s*"
         r"return 0;\s*\}",
         "  UINT STDMETHODCALLTYPE D3D11VideoDevice::GetVideoDecoderProfileCount() {\n"
-        "    return 2;\n"
+        "    return 3;\n"
         "  }",
         "GetVideoDecoderProfileCount",
     )
@@ -212,6 +212,10 @@ def main() -> None:
         "      *pDecoderProfile = LAPIS_DXVA2_ModeHEVC_VLD_Main;\n"
         "      return S_OK;\n"
         "    }\n"
+        "    if (Index == 2) {\n"
+        "      *pDecoderProfile = LAPIS_DXVA2_ModeVP9_VLD_Profile0;\n"
+        "      return S_OK;\n"
+        "    }\n"
         "    return E_INVALIDARG;\n"
         "  }",
         "GetVideoDecoderProfile",
@@ -232,7 +236,8 @@ def main() -> None:
         "    if (!pDecoderProfile || !pSupported)\n"
         "      return E_INVALIDARG;\n"
         "    *pSupported = ((*pDecoderProfile == LAPIS_DXVA2_ModeH264_VLD_NoFGT\n"
-        "                   || *pDecoderProfile == LAPIS_DXVA2_ModeHEVC_VLD_Main)\n"
+        "                   || *pDecoderProfile == LAPIS_DXVA2_ModeHEVC_VLD_Main\n"
+        "                   || *pDecoderProfile == LAPIS_DXVA2_ModeVP9_VLD_Profile0)\n"
         "                   && Format == DXGI_FORMAT_NV12) ? TRUE : FALSE;\n"
         "    return S_OK;\n"
         "  }",
@@ -252,7 +257,8 @@ def main() -> None:
         "    if (!pDesc || !pCount)\n"
         "      return E_INVALIDARG;\n"
         "    if ((pDesc->Guid == LAPIS_DXVA2_ModeH264_VLD_NoFGT\n"
-        "      || pDesc->Guid == LAPIS_DXVA2_ModeHEVC_VLD_Main)\n"
+        "      || pDesc->Guid == LAPIS_DXVA2_ModeHEVC_VLD_Main\n"
+        "      || pDesc->Guid == LAPIS_DXVA2_ModeVP9_VLD_Profile0)\n"
         "     && pDesc->OutputFormat == DXGI_FORMAT_NV12) {\n"
         "      *pCount = 1;\n"
         "    } else {\n"
@@ -279,12 +285,13 @@ def main() -> None:
         "      return E_INVALIDARG;\n"
         "    if (Index != 0\n"
         "     || (pDesc->Guid != LAPIS_DXVA2_ModeH264_VLD_NoFGT\n"
-        "      && pDesc->Guid != LAPIS_DXVA2_ModeHEVC_VLD_Main)\n"
+        "      && pDesc->Guid != LAPIS_DXVA2_ModeHEVC_VLD_Main\n"
+        "      && pDesc->Guid != LAPIS_DXVA2_ModeVP9_VLD_Profile0)\n"
         "     || pDesc->OutputFormat != DXGI_FORMAT_NV12)\n"
         "      return E_INVALIDARG;\n"
         "    std::memset(pConfig, 0, sizeof(*pConfig));\n"
         "    pConfig->guidConfigBitstreamEncryption = LAPIS_DXVA_NoEncrypt;\n"
-        "    pConfig->ConfigBitstreamRaw            = 2;\n"
+        "    pConfig->ConfigBitstreamRaw            = (pDesc->Guid == LAPIS_DXVA2_ModeH264_VLD_NoFGT) ? 2 : 1;\n"
         "    pConfig->ConfigMBcontrolRasterOrder    = 1;\n"
         "    pConfig->ConfigResidDiffAccelerator    = 1;\n"
         "    return S_OK;\n"
