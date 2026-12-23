@@ -43,6 +43,7 @@ jobs:
           git clone --depth 1 --branch v1.614.1 https://github.com/microsoft/DirectX-Headers.git dxheaders
           python3 turnip-overlay/patch_mesa_turnip_win32.py mesa-src turnip-overlay
           python3 -c "p='mesa-src/src/freedreno/common/freedreno_common.h'; s=open(p).read(); s=s.replace('#ifdef __cplusplus\n', '#ifdef __cplusplus\n#include <type_traits>\n', 1).replace('typename std::underlying_type_t<E>', 'std::underlying_type_t<E>'); open(p,'w').write(s)"
+          python3 -c "p='mesa-src/src/util/detect_arch.h'; s=open(p).read(); s=s.replace('#if defined(__x86_64__)', '#if defined(_M_ARM64EC)\n#define DETECT_ARCH_AARCH64 1\n#elif defined(__x86_64__)', 1); open(p,'w').write(s)"
 
       - name: Configure & Build Turnip ARM64EC (vulkan_freedreno_arm64ec.dll)
         run: |
