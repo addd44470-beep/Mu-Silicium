@@ -723,7 +723,7 @@ namespace dxvk {
     BOOL ok = FALSE;
     DWORD err = 0;
     DWORD bytesRet = 0;
-    for (int attempt = 0; attempt < 25; ++attempt) {
+    for (int attempt = 0; attempt < 150; ++attempt) {
       ok = DeviceIoControl(
         m_vpuHandle,
         IOCTL_LAPIS_VPU_SUBMIT_BITSTREAM,
@@ -735,8 +735,8 @@ namespace dxvk {
       err = GetLastError();
       if (err != ERROR_BUSY)
         break;
-      DrainFrames(pImmCtx, 0);
-      Sleep(1);
+      DrainFrames(pImmCtx, (attempt >= 10) ? 2 : 0);
+      Sleep((attempt < 20) ? 1 : 2);
     }
 
     if (!ok) {
@@ -828,6 +828,9 @@ namespace dxvk {
       // Choose VPU OBU slot(s) to refresh without needing lookahead
       uint8_t rf = 0xFFu;
       if (!isKeyShow && !isSwitch) {
+        if (!pp.coding.reference_frame_update) {
+          rf = 0x00u;
+        } else {
         bool inUse[8] = {};
         if (!isIntra) {
           for (int r = 0; r < 7; ++r) {
@@ -872,6 +875,7 @@ namespace dxvk {
         }
         if (evictSlot < 0) evictSlot = 0;
         rf = uint8_t(1u << (evictSlot & 7));
+        }
       }
 
       const bool origShow  = (pp.format.show_frame != 0);
@@ -881,25 +885,17 @@ namespace dxvk {
         ppRemap.format.show_frame = 1;
       }
 
-      if (m_debugLog && m_av1Seq < 12) {
+      if (m_debugLog && m_av1Seq < 5) {
         LapisVaLog(m_debugLog,
-          "[LapisD3D11VA] AV1 #%llu ft=%u show=%d->%d er=%d oh=%u/%u prf=%u rf=0x%02x cur=%u "
-          "refs=[%u,%u,%u,%u,%u,%u,%u] tiles=%ux%u q=%u seg=%u cdef=%u lr=%u",
+          "[LapisD3D11VA] AV1 #%llu ft=%u show=%d->%d upd=%u oh=%u/%u prf=%u rf=0x%02x cur=%u tiles=%ux%u",
           (unsigned long long)(m_av1Seq + 1),
           (unsigned)pp.format.frame_type,
           origShow ? 1 : 0, (int)ppRemap.format.show_frame,
-          (isSwitch || isKeyShow) ? 1 : 0,
+          (unsigned)pp.coding.reference_frame_update,
           (unsigned)pp.order_hint, (unsigned)pp.order_hint_bits,
           (unsigned)pp.primary_ref_frame, (unsigned)rf,
           (unsigned)pp.CurrPicTextureIndex,
-          (unsigned)ppRemap.frame_refs[0].Index, (unsigned)ppRemap.frame_refs[1].Index,
-          (unsigned)ppRemap.frame_refs[2].Index, (unsigned)ppRemap.frame_refs[3].Index,
-          (unsigned)ppRemap.frame_refs[4].Index, (unsigned)ppRemap.frame_refs[5].Index,
-          (unsigned)ppRemap.frame_refs[6].Index,
-          (unsigned)pp.tiles.cols, (unsigned)pp.tiles.rows,
-          (unsigned)pp.quantization.base_qindex,
-          (unsigned)pp.segmentation.enabled,
-          (unsigned)pp.coding.cdef, (unsigned)pp.coding.restoration);
+          (unsigned)pp.tiles.cols, (unsigned)pp.tiles.rows);
       }
 
       bool ok = lapis_va::AssembleAv1ObuFrame(
@@ -907,38 +903,6 @@ namespace dxvk {
         tilePtr, tileCount,
         m_bitstreamBuf.data(), m_subBitstreamSize,
         emitSeq, m_annexBBuf);
-
-      if (m_debugLog && m_av1Seq < 4) {
-        char hex[128] = {};
-        size_t nhex = std::min<size_t>(m_annexBBuf.size(), 48);
-        for (size_t i = 0; i < nhex; ++i)
-          snprintf(hex + i * 2, 3, "%02x", m_annexBBuf[i]);
-        LapisVaLog(m_debugLog,
-          "[LapisD3D11VA] AV1HDR #%llu dq=%u/%u dlf=%u/%u/%u lf=[%u,%u,%u,%u] sh=%u mrd=%u/%u "
-          "cd=%u/%u y0=(%u,%u) uv0=(%u,%u) lrT=[%u,%u,%u] lrS=[%u,%u,%u] tx=%u rtx=%u "
-          "bs=%u tile0=%u/%u obu=%zu hex=%s",
-          (unsigned long long)(m_av1Seq + 1),
-          (unsigned)pp.quantization.delta_q_present, (unsigned)pp.quantization.delta_q_res,
-          (unsigned)pp.loop_filter.delta_lf_present, (unsigned)pp.loop_filter.delta_lf_res, (unsigned)pp.loop_filter.delta_lf_multi,
-          (unsigned)pp.loop_filter.filter_level[0], (unsigned)pp.loop_filter.filter_level[1],
-          (unsigned)pp.loop_filter.filter_level_u, (unsigned)pp.loop_filter.filter_level_v,
-          (unsigned)pp.loop_filter.sharpness_level,
-          (unsigned)pp.loop_filter.mode_ref_delta_enabled, (unsigned)pp.loop_filter.mode_ref_delta_update,
-          (unsigned)pp.cdef.damping, (unsigned)pp.cdef.bits,
-          (unsigned)pp.cdef.y_strengths[0].primary, (unsigned)pp.cdef.y_strengths[0].secondary,
-          (unsigned)pp.cdef.uv_strengths[0].primary, (unsigned)pp.cdef.uv_strengths[0].secondary,
-          (unsigned)pp.loop_filter.frame_restoration_type[0],
-          (unsigned)pp.loop_filter.frame_restoration_type[1],
-          (unsigned)pp.loop_filter.frame_restoration_type[2],
-          (unsigned)pp.loop_filter.log2_restoration_unit_size[0],
-          (unsigned)pp.loop_filter.log2_restoration_unit_size[1],
-          (unsigned)pp.loop_filter.log2_restoration_unit_size[2],
-          (unsigned)pp.coding.tx_mode, (unsigned)pp.coding.reduced_tx_set,
-          m_subBitstreamSize,
-          tileCount ? tilePtr[0].DataOffset : 0u,
-          tileCount ? tilePtr[0].DataSize : 0u,
-          m_annexBBuf.size(), hex);
-      }
 
       ++m_av1Seq;
       for (int s = 0; s < 8; ++s) {
