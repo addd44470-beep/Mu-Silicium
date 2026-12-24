@@ -67,7 +67,16 @@ jobs:
           Write-Host ("INC=" + ($incDirs -join ";"))
           New-Item -ItemType Directory -Force -Path out_umd11 | Out-Null
 
-          $srcs = @("lapis_umd11_adapter.cpp", "lapis_umd11_video.cpp", "lapis_umd11_vpu.cpp")
+          $srcs = @(
+            "lapis_umd11_adapter.cpp",
+            "lapis_umd11_resource.cpp",
+            "lapis_umd11_video.cpp",
+            "lapis_umd11_vpu.cpp",
+            "lapis_umd11_vk.cpp",
+            "lapis_h264_annexb.cpp",
+            "lapis_hevc_annexb.cpp",
+            "lapis_av1_obu.cpp"
+          )
           $objs = @()
           foreach ($s in $srcs) {
             $obj = "out_umd11\" + [System.IO.Path]::GetFileNameWithoutExtension($s) + ".obj"
