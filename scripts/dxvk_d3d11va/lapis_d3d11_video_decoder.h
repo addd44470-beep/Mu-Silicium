@@ -143,6 +143,16 @@ namespace dxvk {
             int                             maxPolls,
             ID3D11Resource*                 waitRes = nullptr,
             UINT                            waitSlice = 0);
+    HRESULT SubmitAv1FrameLocked(
+            D3D11ImmediateContext*          pImmCtx,
+      const lapis_va::LapisDXVA_PicParams_AV1& pp,
+      const lapis_va::LapisDXVA_Tile_AV1*   tiles,
+            size_t                          tileCount,
+      const uint8_t*                        bitstream,
+            size_t                          bitstreamSize,
+      const Com<D3D11VideoDecoderOutputView>& targetView,
+            bool                            emitSeq,
+      const uint8_t*                        nextRefMap);
     HRESULT SubmitPacketToVpu(
             D3D11ImmediateContext*          pImmCtx,
       const Com<D3D11VideoDecoderOutputView>& targetView,
@@ -174,7 +184,16 @@ namespace dxvk {
     bool       m_haveLastQm  = false;
     lapis_va::LapisDXVA_Qmatrix_H264   m_lastQm     = { };
 
-    // AV1 virtual 8-slot DPB remapper (maps DXVA RefFrameMapTextureIndex -> VPU OBU slots 0..7 with zero lookahead)
+    // AV1 virtual 8-slot DPB + 1-frame lookahead to recover exact 8-bit refresh_frame_flags
+    struct PendingAv1Frame {
+      bool                                      valid   = false;
+      lapis_va::LapisDXVA_PicParams_AV1         pp      = { };
+      std::vector<lapis_va::LapisDXVA_Tile_AV1> tiles;
+      std::vector<uint8_t>                      bitstream;
+      Com<D3D11VideoDecoderOutputView>          view;
+      bool                                      emitSeq = false;
+    };
+    PendingAv1Frame m_av1Pending;
     uint8_t         m_av1SlotTex[8]       = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
     uint64_t        m_av1SlotSeq[8]       = { };
     uint64_t        m_av1Seq              = 0;

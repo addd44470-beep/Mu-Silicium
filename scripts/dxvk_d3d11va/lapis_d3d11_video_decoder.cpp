@@ -301,6 +301,10 @@ namespace dxvk {
     std::memset(m_av1SlotTex, 0xFF, sizeof(m_av1SlotTex));
     std::memset(m_av1SlotSeq, 0, sizeof(m_av1SlotSeq));
     std::memset(m_av1RefOrderHints, 0, sizeof(m_av1RefOrderHints));
+    m_av1Pending.valid = false;
+    m_av1Pending.view = nullptr;
+    m_av1Pending.tiles.clear();
+    m_av1Pending.bitstream.clear();
     m_av1Seq = 0;
     m_pendingViews.clear();
     m_currentView = nullptr;
@@ -588,6 +592,19 @@ namespace dxvk {
     if (m_vpuHandle == INVALID_HANDLE_VALUE || !m_streamOn)
       return;
 
+    if (m_av1Pending.valid && m_av1Pending.view != nullptr
+     && m_av1Pending.view->GetResourcePtr() == pResource
+     && m_av1Pending.view->GetArraySlice() == slice) {
+      PendingAv1Frame pend = std::move(m_av1Pending);
+      m_av1Pending.valid = false;
+      m_av1Pending.view = nullptr;
+      SubmitAv1FrameLocked(
+        pImmCtx, pend.pp,
+        pend.tiles.empty() ? nullptr : pend.tiles.data(), pend.tiles.size(),
+        pend.bitstream.data(), pend.bitstream.size(),
+        pend.view, pend.emitSeq, nullptr);
+    }
+
     if (IsSlicePendingLocked(pResource, slice))
       DrainFrames(pImmCtx, 200, pResource, slice);
   }
@@ -764,6 +781,175 @@ namespace dxvk {
   }
 
 
+  HRESULT D3D11VideoDecoder::SubmitAv1FrameLocked(
+          D3D11ImmediateContext*            pImmCtx,
+    const lapis_va::LapisDXVA_PicParams_AV1& pp,
+    const lapis_va::LapisDXVA_Tile_AV1*     tiles,
+          size_t                            tileCount,
+    const uint8_t*                          bitstream,
+          size_t                            bitstreamSize,
+    const Com<D3D11VideoDecoderOutputView>& targetView,
+          bool                              emitSeq,
+    const uint8_t*                          nextRefMap) {
+    const bool isKeyShow = (pp.format.frame_type == 0 && pp.format.show_frame != 0);
+    const bool isSwitch  = (pp.format.frame_type == 3);
+    const bool isIntra   = (pp.format.frame_type == 0 || pp.format.frame_type == 2);
+
+    // Remap DXVA frame_refs[0..6].Index -> our VPU OBU slot indices 0..7
+    lapis_va::LapisDXVA_PicParams_AV1 ppRemap = pp;
+    if (!isIntra) {
+      for (int r = 0; r < 7; ++r) {
+        uint8_t dxvaSlot = pp.frame_refs[r].Index & 7u;
+        uint8_t wantTex  = pp.RefFrameMapTextureIndex[dxvaSlot];
+        int bestSlot = dxvaSlot;
+        uint64_t bestSeq = 0;
+        for (int s = 0; s < 8; ++s) {
+          if (m_av1SlotTex[s] == wantTex && m_av1SlotSeq[s] >= bestSeq) {
+            bestSlot = s;
+            bestSeq  = m_av1SlotSeq[s];
+          }
+        }
+        ppRemap.frame_refs[r].Index = uint8_t(bestSlot);
+      }
+    }
+
+    uint8_t rf = 0xFFu;
+    if (!isKeyShow && !isSwitch) {
+      if (!pp.coding.reference_frame_update) {
+        rf = 0x00u;
+      } else {
+        rf = 0x00u;
+        if (nextRefMap != nullptr) {
+          // Exact 8-bit refresh_frame_flags recovery from next frame's RefFrameMapTextureIndex!
+          for (int d = 0; d < 8; ++d) {
+            if (nextRefMap[d] == pp.CurrPicTextureIndex
+             && pp.RefFrameMapTextureIndex[d] != pp.CurrPicTextureIndex) {
+              if (m_av1SlotTex[d] == pp.RefFrameMapTextureIndex[d] || m_av1SlotTex[d] == 0xFFu) {
+                rf |= uint8_t(1u << d);
+              } else {
+                int targetSlot = -1;
+                for (int s = 0; s < 8; ++s) {
+                  if (m_av1SlotTex[s] == pp.RefFrameMapTextureIndex[d]) { targetSlot = s; break; }
+                }
+                if (targetSlot < 0) targetSlot = d;
+                rf |= uint8_t(1u << targetSlot);
+              }
+            }
+          }
+          if (rf == 0x00u) {
+            for (int d = 0; d < 8; ++d) {
+              if (nextRefMap[d] == pp.CurrPicTextureIndex) {
+                rf |= uint8_t(1u << d);
+              }
+            }
+          }
+        }
+        if (rf == 0x00u) {
+          // Heuristic fallback (only when flushed early by SyncSlice without nextRefMap)
+          bool inUse[8] = {};
+          int golden = -1;
+          if (!isIntra) {
+            for (int r = 0; r < 7; ++r)
+              inUse[ppRemap.frame_refs[r].Index & 7u] = true;
+            golden = ppRemap.frame_refs[3].Index & 7u;
+          }
+          int evictSlot = -1;
+          uint64_t bestSeq = ~0ULL;
+          for (int s = 0; s < 8; ++s) {
+            uint8_t t = m_av1SlotTex[s];
+            bool stillNeeded = false;
+            if (t != 0xFFu && t != pp.CurrPicTextureIndex) {
+              for (int d = 0; d < 8; ++d) {
+                if (pp.RefFrameMapTextureIndex[d] == t) { stillNeeded = true; break; }
+              }
+            }
+            if (!stillNeeded && m_av1SlotSeq[s] < bestSeq) {
+              evictSlot = s;
+              bestSeq = m_av1SlotSeq[s];
+            }
+          }
+          if (evictSlot < 0) {
+            for (int s = 7; s >= 0; --s) {
+              int dupCount = 0;
+              for (int k = 0; k < 8; ++k) {
+                if (m_av1SlotTex[k] == m_av1SlotTex[s]) dupCount++;
+              }
+              if (dupCount > 1) { evictSlot = s; break; }
+            }
+          }
+          if (evictSlot < 0 && pp.order_hint_bits > 0) {
+            int32_t bestDist = 0;
+            bestSeq = ~0ULL;
+            for (int pass = 0; pass < 2 && evictSlot < 0; ++pass) {
+              for (int s = 0; s < 8; ++s) {
+                if (pass == 0 ? inUse[s] : (s == golden)) continue;
+                int32_t diff = int32_t(m_av1RefOrderHints[s]) - int32_t(pp.order_hint);
+                int32_t m = 1 << (pp.order_hint_bits - 1u);
+                int32_t dist = (diff & (m - 1)) - (diff & m);
+                if (dist < 0 && (evictSlot < 0 || dist < bestDist || (dist == bestDist && m_av1SlotSeq[s] < bestSeq))) {
+                  evictSlot = s;
+                  bestDist = dist;
+                  bestSeq = m_av1SlotSeq[s];
+                }
+              }
+            }
+          }
+          if (evictSlot < 0) {
+            bestSeq = ~0ULL;
+            for (int s = 0; s < 8; ++s) {
+              if (s == golden) continue;
+              if (m_av1SlotSeq[s] < bestSeq) { evictSlot = s; bestSeq = m_av1SlotSeq[s]; }
+            }
+          }
+          if (evictSlot < 0) evictSlot = 0;
+          rf = uint8_t(1u << (evictSlot & 7));
+        }
+      }
+    }
+
+    const bool origShow = (pp.format.show_frame != 0);
+    if (!origShow && (pp.format.frame_type == 1 || pp.format.frame_type == 2)) {
+      // Force VPU to emit hidden alt-ref frames so their DXVA texture slice
+      // is populated before a subsequent show_existing_frame displays it.
+      ppRemap.format.show_frame = 1;
+    }
+
+    if (m_debugLog && m_av1Seq < 5) {
+      LapisVaLog(m_debugLog,
+        "[LapisD3D11VA] AV1 #%llu ft=%u show=%d->%d upd=%u exact=%d oh=%u/%u prf=%u rf=0x%02x cur=%u tiles=%ux%u",
+        (unsigned long long)(m_av1Seq + 1),
+        (unsigned)pp.format.frame_type,
+        origShow ? 1 : 0, (int)ppRemap.format.show_frame,
+        (unsigned)pp.coding.reference_frame_update,
+        (nextRefMap != nullptr) ? 1 : 0,
+        (unsigned)pp.order_hint, (unsigned)pp.order_hint_bits,
+        (unsigned)pp.primary_ref_frame, (unsigned)rf,
+        (unsigned)pp.CurrPicTextureIndex,
+        (unsigned)pp.tiles.cols, (unsigned)pp.tiles.rows);
+    }
+
+    bool ok = lapis_va::AssembleAv1ObuFrame(
+      ppRemap, rf, m_av1RefOrderHints,
+      tiles, tileCount,
+      bitstream, bitstreamSize,
+      emitSeq, m_annexBBuf);
+
+    ++m_av1Seq;
+    for (int s = 0; s < 8; ++s) {
+      if ((rf >> s) & 1u) {
+        m_av1SlotTex[s]       = pp.CurrPicTextureIndex;
+        m_av1SlotSeq[s]       = m_av1Seq;
+        m_av1RefOrderHints[s] = pp.order_hint;
+      }
+    }
+
+    if (!ok)
+      return E_FAIL;
+
+    return SubmitPacketToVpu(pImmCtx, targetView, m_annexBBuf, emitSeq, tileCount);
+  }
+
+
   HRESULT D3D11VideoDecoder::EndFrame(D3D11ImmediateContext* pImmCtx) {
     std::lock_guard<std::mutex> lock(m_mutex);
 
@@ -795,6 +981,23 @@ namespace dxvk {
       size_t tileCount = m_subSliceCtrlSize / sizeof(lapis_va::LapisDXVA_Tile_AV1);
       const auto* tilePtr = reinterpret_cast<const lapis_va::LapisDXVA_Tile_AV1*>(m_sliceCtrlBuf.data());
 
+      // Flush previously buffered AV1 frame using current frame's RefFrameMapTextureIndex
+      // to recover its exact 8-bit refresh_frame_flags.
+      if (m_av1Pending.valid) {
+        PendingAv1Frame pend = std::move(m_av1Pending);
+        m_av1Pending.valid = false;
+        m_av1Pending.view = nullptr;
+        HRESULT phr = SubmitAv1FrameLocked(
+          pImmCtx, pend.pp,
+          pend.tiles.empty() ? nullptr : pend.tiles.data(), pend.tiles.size(),
+          pend.bitstream.data(), pend.bitstream.size(),
+          pend.view, pend.emitSeq, pp.RefFrameMapTextureIndex);
+        if (FAILED(phr)) {
+          m_currentView = nullptr;
+          return phr;
+        }
+      }
+
       bool emitSeq = !m_haveLastPp
                   || Av1ParamsRequireSeqHdr(pp, m_lastAv1Pp)
                   || (pp.format.frame_type == 0);
@@ -805,133 +1008,23 @@ namespace dxvk {
 
       const bool isKeyShow = (pp.format.frame_type == 0 && pp.format.show_frame != 0);
       const bool isSwitch  = (pp.format.frame_type == 3);
-      const bool isIntra   = (pp.format.frame_type == 0 || pp.format.frame_type == 2);
+      const bool needsLookahead = !isKeyShow && !isSwitch && (pp.coding.reference_frame_update != 0);
 
-      // Remap DXVA frame_refs[0..6].Index -> our VPU OBU slot indices 0..7
-      lapis_va::LapisDXVA_PicParams_AV1 ppRemap = pp;
-      if (!isIntra) {
-        for (int r = 0; r < 7; ++r) {
-          uint8_t dxvaSlot = pp.frame_refs[r].Index & 7u;
-          uint8_t wantTex  = pp.RefFrameMapTextureIndex[dxvaSlot];
-          int bestSlot = dxvaSlot;
-          uint64_t bestSeq = 0;
-          for (int s = 0; s < 8; ++s) {
-            if (m_av1SlotTex[s] == wantTex && m_av1SlotSeq[s] >= bestSeq) {
-              bestSlot = s;
-              bestSeq  = m_av1SlotSeq[s];
-            }
-          }
-          ppRemap.frame_refs[r].Index = uint8_t(bestSlot);
-        }
-      }
-
-      // Choose VPU OBU slot(s) to refresh without needing lookahead
-      uint8_t rf = 0xFFu;
-      if (!isKeyShow && !isSwitch) {
-        if (!pp.coding.reference_frame_update) {
-          rf = 0x00u;
-        } else {
-        bool inUse[8] = {};
-        if (!isIntra) {
-          for (int r = 0; r < 7; ++r) {
-            inUse[ppRemap.frame_refs[r].Index & 7u] = true;
-          }
-        }
-        int evictSlot = -1;
-        // 1. Prefer an unused slot or a slot holding a texture no longer in DXVA RefFrameMapTextureIndex
-        uint64_t bestSeq = ~0ULL;
-        for (int s = 0; s < 8; ++s) {
-          if (inUse[s]) continue;
-          uint8_t t = m_av1SlotTex[s];
-          bool stillNeeded = false;
-          if (t != 0xFFu && t != pp.CurrPicTextureIndex) {
-            for (int d = 0; d < 8; ++d) {
-              if (pp.RefFrameMapTextureIndex[d] == t) { stillNeeded = true; break; }
-            }
-          }
-          if (!stillNeeded && m_av1SlotSeq[s] < bestSeq) {
-            evictSlot = s;
-            bestSeq = m_av1SlotSeq[s];
-          }
-        }
-        // 2. Otherwise prefer a duplicate slot not actively referenced by current frame
-        if (evictSlot < 0) {
-          for (int s = 7; s >= 0; --s) {
-            if (inUse[s]) continue;
-            int dupCount = 0;
-            for (int k = 0; k < 8; ++k) {
-              if (m_av1SlotTex[k] == m_av1SlotTex[s]) dupCount++;
-            }
-            if (dupCount > 1) { evictSlot = s; break; }
-          }
-        }
-        // 3. Fallback: prefer the furthest-in-the-past slot (most negative order_hint
-        //    RelativeDist) not in active frame_refs so hierarchical B-frames never evict
-        //    closer/future pyramid refs before expired past frames.
-        if (evictSlot < 0) {
-          int32_t bestDist = 0x7FFFFFFF;
-          bestSeq = ~0ULL;
-          for (int s = 0; s < 8; ++s) {
-            if (inUse[s]) continue;
-            int32_t dist = 0;
-            if (pp.order_hint_bits > 0) {
-              int32_t diff = int32_t(m_av1RefOrderHints[s]) - int32_t(pp.order_hint);
-              int32_t m = 1 << (pp.order_hint_bits - 1u);
-              dist = (diff & (m - 1)) - (diff & m);
-            }
-            if (evictSlot < 0 || dist < bestDist || (dist == bestDist && m_av1SlotSeq[s] < bestSeq)) {
-              evictSlot = s;
-              bestDist = dist;
-              bestSeq = m_av1SlotSeq[s];
-            }
-          }
-        }
-        if (evictSlot < 0) evictSlot = 0;
-        rf = uint8_t(1u << (evictSlot & 7));
-        }
-      }
-
-      const bool origShow  = (pp.format.show_frame != 0);
-      if (!origShow && (pp.format.frame_type == 1 || pp.format.frame_type == 2)) {
-        // Force VPU to emit hidden alt-ref frames so their DXVA texture slice
-        // is populated before a subsequent show_existing_frame displays it.
-        ppRemap.format.show_frame = 1;
-      }
-
-      if (m_debugLog && m_av1Seq < 5) {
-        LapisVaLog(m_debugLog,
-          "[LapisD3D11VA] AV1 #%llu ft=%u show=%d->%d upd=%u oh=%u/%u prf=%u rf=0x%02x cur=%u tiles=%ux%u",
-          (unsigned long long)(m_av1Seq + 1),
-          (unsigned)pp.format.frame_type,
-          origShow ? 1 : 0, (int)ppRemap.format.show_frame,
-          (unsigned)pp.coding.reference_frame_update,
-          (unsigned)pp.order_hint, (unsigned)pp.order_hint_bits,
-          (unsigned)pp.primary_ref_frame, (unsigned)rf,
-          (unsigned)pp.CurrPicTextureIndex,
-          (unsigned)pp.tiles.cols, (unsigned)pp.tiles.rows);
-      }
-
-      bool ok = lapis_va::AssembleAv1ObuFrame(
-        ppRemap, rf, m_av1RefOrderHints,
-        tilePtr, tileCount,
-        m_bitstreamBuf.data(), m_subBitstreamSize,
-        emitSeq, m_annexBBuf);
-
-      ++m_av1Seq;
-      for (int s = 0; s < 8; ++s) {
-        if ((rf >> s) & 1u) {
-          m_av1SlotTex[s]       = pp.CurrPicTextureIndex;
-          m_av1SlotSeq[s]       = m_av1Seq;
-          m_av1RefOrderHints[s] = pp.order_hint;
-        }
-      }
-
-      if (!ok) {
+      if (needsLookahead) {
+        m_av1Pending.valid   = true;
+        m_av1Pending.pp      = pp;
+        m_av1Pending.tiles.assign(tilePtr, tilePtr + tileCount);
+        m_av1Pending.bitstream.assign(m_bitstreamBuf.data(), m_bitstreamBuf.data() + m_subBitstreamSize);
+        m_av1Pending.view    = m_currentView;
+        m_av1Pending.emitSeq = emitSeq;
         m_currentView = nullptr;
-        return E_FAIL;
+        return S_OK;
       }
 
-      HRESULT hr = SubmitPacketToVpu(pImmCtx, m_currentView, m_annexBBuf, emitSeq, tileCount);
+      HRESULT hr = SubmitAv1FrameLocked(
+        pImmCtx, pp, tilePtr, tileCount,
+        m_bitstreamBuf.data(), m_subBitstreamSize,
+        m_currentView, emitSeq, nullptr);
       m_currentView = nullptr;
       return hr;
     }
