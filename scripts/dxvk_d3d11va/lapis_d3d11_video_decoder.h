@@ -10,6 +10,7 @@
 #include "d3d11_texture.h"
 #include "lapis_h264_annexb.h"
 #include "lapis_hevc_annexb.h"
+#include "lapis_av1_obu.h"
 #include "lapis_vpu_ioctl.h"
 
 namespace dxvk {
@@ -27,6 +28,11 @@ namespace dxvk {
   // {463707F8-A1D0-4585-876D-83AA6D60B89E} = D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0
   static const GUID LAPIS_DXVA2_ModeVP9_VLD_Profile0 = {
     0x463707f8, 0xa1d0, 0x4585, { 0x87, 0x6d, 0x83, 0xaa, 0x6d, 0x60, 0xb8, 0x9e }
+  };
+
+  // {B8BE4CCB-CF53-46BA-8D59-D6B8A6DA5D2A} = D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0
+  static const GUID LAPIS_DXVA2_ModeAV1_VLD_Profile0 = {
+    0xb8be4ccb, 0xcf53, 0x46ba, { 0x8d, 0x59, 0xd6, 0xb8, 0xa6, 0xda, 0x5d, 0x2a }
   };
 
   // {1B81BE91-A0C7-11D3-B984-00C04F2E73C5} = DXVA_NoEncrypt
@@ -121,6 +127,15 @@ namespace dxvk {
     void OpenVpuSession();
     void CloseVpuSession();
     void DrainFrames(D3D11ImmediateContext* pImmCtx, int maxPolls);
+    HRESULT SubmitPacketToVpu(
+            D3D11ImmediateContext*          pImmCtx,
+      const Com<D3D11VideoDecoderOutputView>& targetView,
+      const std::vector<uint8_t>&           packet,
+            bool                            emitParamSets,
+            size_t                          sliceCount);
+    HRESULT FlushAv1Pending(
+            D3D11ImmediateContext*          pImmCtx,
+            uint8_t                         refreshFrameFlags);
     void UploadNv12Frame(
             D3D11ImmediateContext*          pImmCtx,
             D3D11VideoDecoderOutputView*    pView,
@@ -134,7 +149,7 @@ namespace dxvk {
 
     std::mutex m_mutex;
     HANDLE     m_vpuHandle   = INVALID_HANDLE_VALUE;
-    UINT32     m_vpuCodec    = 1; // 1=AVC, 3=HEVC, 5=VP9
+    UINT32     m_vpuCodec    = 1; // 1=AVC, 3=HEVC, 5=VP9, 7=AV1
     UINT32     m_sessionId   = 0;
     bool       m_streamOn    = false;
 
@@ -142,8 +157,21 @@ namespace dxvk {
     bool       m_haveLastPp  = false;
     lapis_va::LapisDXVA_PicParams_H264 m_lastSpsPp  = { };
     lapis_va::LapisDXVA_PicParams_HEVC m_lastHevcPp = { };
+    lapis_va::LapisDXVA_PicParams_AV1  m_lastAv1Pp  = { };
     bool       m_haveLastQm  = false;
     lapis_va::LapisDXVA_Qmatrix_H264   m_lastQm     = { };
+
+    // AV1 1-frame lookahead to infer exact refresh_frame_flags from next frame's RefFrameMapTextureIndex
+    struct Av1PendingFrame {
+      lapis_va::LapisDXVA_PicParams_AV1        pp = { };
+      std::vector<lapis_va::LapisDXVA_Tile_AV1> tiles;
+      std::vector<uint8_t>                     bitstream;
+      Com<D3D11VideoDecoderOutputView>         view;
+      bool                                     emitSeqHdr = false;
+    };
+    bool            m_av1HasPending    = false;
+    Av1PendingFrame m_av1Pending;
+    uint8_t         m_av1RefOrderHints[8] = { };
 
     Com<D3D11VideoDecoderOutputView> m_currentView;
     std::unordered_map<uint64_t, Com<D3D11VideoDecoderOutputView>> m_pendingViews;

@@ -86,6 +86,35 @@ namespace dxvk {
           || a.pps_tc_offset_div2 != b.pps_tc_offset_div2;
     }
 
+    static bool Av1ParamsRequireSeqHdr(
+      const lapis_va::LapisDXVA_PicParams_AV1& a,
+      const lapis_va::LapisDXVA_PicParams_AV1& b) {
+      return a.max_width != b.max_width
+          || a.max_height != b.max_height
+          || a.bitdepth != b.bitdepth
+          || a.seq_profile != b.seq_profile
+          || a.order_hint_bits != b.order_hint_bits
+          || a.coding.use_128x128_superblock != b.coding.use_128x128_superblock
+          || a.coding.cdef != b.coding.cdef
+          || a.coding.restoration != b.coding.restoration
+          || a.coding.superres != b.coding.superres
+          || a.coding.film_grain != b.coding.film_grain
+          || a.format.mono_chrome != b.format.mono_chrome;
+    }
+
+    static uint8_t InferAv1RefreshFlags(
+      const lapis_va::LapisDXVA_PicParams_AV1& prev,
+      const lapis_va::LapisDXVA_PicParams_AV1& next) {
+      uint8_t flags = 0;
+      for (int s = 0; s < 8; ++s) {
+        if (next.RefFrameMapTextureIndex[s] == prev.CurrPicTextureIndex
+         && prev.RefFrameMapTextureIndex[s] != prev.CurrPicTextureIndex) {
+          flags |= uint8_t(1u << s);
+        }
+      }
+      return flags;
+    }
+
   } // namespace
 
 
@@ -166,6 +195,8 @@ namespace dxvk {
       m_vpuCodec = 3; // HEVC Main
     } else if (m_videoDesc.Guid == LAPIS_DXVA2_ModeVP9_VLD_Profile0) {
       m_vpuCodec = 5; // VP9 Profile 0
+    } else if (m_videoDesc.Guid == LAPIS_DXVA2_ModeAV1_VLD_Profile0) {
+      m_vpuCodec = 7; // AV1 Profile 0
     } else {
       throw DxvkError("D3D11VideoDecoder: unsupported decode profile");
     }
@@ -175,12 +206,17 @@ namespace dxvk {
       throw DxvkError("D3D11VideoDecoder: invalid dimensions");
 
     // Pre-allocate staging buffers
-    size_t ppSize = (m_vpuCodec == 3)
-      ? sizeof(lapis_va::LapisDXVA_PicParams_HEVC)
-      : sizeof(lapis_va::LapisDXVA_PicParams_H264);
-    m_picParamsBuf.resize(std::max<size_t>(ppSize, sizeof(lapis_va::LapisDXVA_PicParams_H264)), 0);
+    size_t ppSize = std::max({
+      sizeof(lapis_va::LapisDXVA_PicParams_H264),
+      sizeof(lapis_va::LapisDXVA_PicParams_HEVC),
+      sizeof(lapis_va::LapisDXVA_PicParams_AV1)
+    });
+    size_t slSize = std::max(
+      sizeof(lapis_va::LapisDXVA_Slice_H264_Short),
+      sizeof(lapis_va::LapisDXVA_Tile_AV1)) * 256u;
+    m_picParamsBuf.resize(ppSize, 0);
     m_qmatrixBuf.resize(sizeof(lapis_va::LapisDXVA_Qmatrix_H264), 0);
-    m_sliceCtrlBuf.resize(sizeof(lapis_va::LapisDXVA_Slice_H264_Short) * 256, 0);
+    m_sliceCtrlBuf.resize(slSize, 0);
     m_bitstreamBuf.resize(4u * 1024u * 1024u, 0);
 
     UINT32 strideAligned = (m_videoDesc.SampleWidth + 255u) & ~255u;
@@ -259,6 +295,8 @@ namespace dxvk {
 
 
   void D3D11VideoDecoder::CloseVpuSession() {
+    m_av1HasPending = false;
+    m_av1Pending.view = nullptr;
     m_pendingViews.clear();
     m_currentView = nullptr;
 
@@ -570,20 +608,129 @@ namespace dxvk {
   }
 
 
+  HRESULT D3D11VideoDecoder::SubmitPacketToVpu(
+          D3D11ImmediateContext*            pImmCtx,
+    const Com<D3D11VideoDecoderOutputView>& targetView,
+    const std::vector<uint8_t>&             packet,
+          bool                              emitParamSets,
+          size_t                            sliceCount) {
+    uint64_t ts = ++m_frameSeq;
+    m_pendingViews[ts] = targetView;
+
+    // Evict stale pending entries (e.g., VP9/AV1 invisible alt-ref frames recycled by kernel)
+    if (m_pendingViews.size() > 16) {
+      for (auto it = m_pendingViews.begin(); it != m_pendingViews.end(); ) {
+        if (it->first + 16 < ts)
+          it = m_pendingViews.erase(it);
+        else
+          ++it;
+      }
+    }
+
+    size_t submitSize = sizeof(LAPIS_VPU_SUBMIT_HDR) + packet.size();
+    if (m_ioBuf.size() < submitSize)
+      m_ioBuf.resize(submitSize);
+
+    LAPIS_VPU_SUBMIT_HDR hdr = { };
+    hdr.SessionId = m_sessionId;
+    hdr.Flags     = 0;
+    hdr.DataSize  = UINT32(packet.size());
+    hdr.Reserved  = 0;
+    hdr.Timestamp = ts;
+
+    std::memcpy(m_ioBuf.data(), &hdr, sizeof(hdr));
+    std::memcpy(m_ioBuf.data() + sizeof(hdr), packet.data(), packet.size());
+
+    BOOL ok = FALSE;
+    DWORD err = 0;
+    DWORD bytesRet = 0;
+    for (int attempt = 0; attempt < 25; ++attempt) {
+      ok = DeviceIoControl(
+        m_vpuHandle,
+        IOCTL_LAPIS_VPU_SUBMIT_BITSTREAM,
+        m_ioBuf.data(), DWORD(submitSize),
+        nullptr, 0,
+        &bytesRet, nullptr);
+      if (ok)
+        break;
+      err = GetLastError();
+      if (err != ERROR_BUSY)
+        break;
+      DrainFrames(pImmCtx, 0);
+      Sleep(1);
+    }
+
+    if (!ok) {
+      LapisVaLog(m_debugLog,
+        "[LapisD3D11VA] SUBMIT_BITSTREAM failed codec=%u ts=%llu size=%u err=%lu",
+        m_vpuCodec, (unsigned long long)ts, hdr.DataSize, (unsigned long)err);
+      m_pendingViews.erase(ts);
+      return HRESULT_FROM_WIN32(err ? err : ERROR_GEN_FAILURE);
+    }
+
+    ++m_framesSubmitted;
+    if (m_debugLog && (m_framesSubmitted <= 5 || (m_framesSubmitted % 30) == 0)) {
+      LapisVaLog(m_debugLog,
+        "[LapisD3D11VA] Submitted frame #%llu codec=%u ts=%llu bytes=%u slices=%zu psets=%d",
+        (unsigned long long)m_framesSubmitted, m_vpuCodec,
+        (unsigned long long)ts,
+        hdr.DataSize, sliceCount, emitParamSets ? 1 : 0);
+    }
+
+    int waitPolls = (m_framesSubmitted == 1) ? 8
+                  : (m_pendingViews.size() >= 6) ? 4
+                  : 0;
+    DrainFrames(pImmCtx, waitPolls);
+    return S_OK;
+  }
+
+
+  HRESULT D3D11VideoDecoder::FlushAv1Pending(
+          D3D11ImmediateContext*          pImmCtx,
+          uint8_t                         refreshFrameFlags) {
+    if (!m_av1HasPending)
+      return S_OK;
+
+    const auto& p = m_av1Pending;
+    bool ok = lapis_va::AssembleAv1ObuFrame(
+      p.pp, refreshFrameFlags, m_av1RefOrderHints,
+      p.tiles.data(), p.tiles.size(),
+      p.bitstream.data(), p.bitstream.size(),
+      p.emitSeqHdr, m_annexBBuf);
+
+    for (int s = 0; s < 8; ++s) {
+      if ((refreshFrameFlags >> s) & 1u)
+        m_av1RefOrderHints[s] = p.pp.order_hint;
+    }
+
+    Com<D3D11VideoDecoderOutputView> view = p.view;
+    bool emitSeq = p.emitSeqHdr;
+    size_t tileCount = p.tiles.size();
+    m_av1HasPending = false;
+    m_av1Pending.view = nullptr;
+
+    if (!ok)
+      return E_FAIL;
+    return SubmitPacketToVpu(pImmCtx, view, m_annexBBuf, emitSeq, tileCount);
+  }
+
+
   HRESULT D3D11VideoDecoder::EndFrame(D3D11ImmediateContext* pImmCtx) {
     std::lock_guard<std::mutex> lock(m_mutex);
 
     if (m_vpuHandle == INVALID_HANDLE_VALUE || !m_streamOn || m_currentView == nullptr)
       return E_UNEXPECTED;
 
-    const UINT minPpSize = (m_vpuCodec == 3)
-      ? UINT(sizeof(lapis_va::LapisDXVA_PicParams_HEVC))
-      : (m_vpuCodec == 5)
-        ? 0u
-        : UINT(sizeof(lapis_va::LapisDXVA_PicParams_H264));
+    const UINT minPpSize = (m_vpuCodec == 7)
+      ? UINT(sizeof(lapis_va::LapisDXVA_PicParams_AV1))
+      : (m_vpuCodec == 3)
+        ? UINT(sizeof(lapis_va::LapisDXVA_PicParams_HEVC))
+        : (m_vpuCodec == 5)
+          ? 0u
+          : UINT(sizeof(lapis_va::LapisDXVA_PicParams_H264));
 
     if (m_subPicParamsSize < minPpSize
-     || (m_vpuCodec != 5 && m_subSliceCtrlSize < sizeof(lapis_va::LapisDXVA_Slice_H264_Short))
+     || (m_vpuCodec != 5 && m_vpuCodec != 7 && m_subSliceCtrlSize < sizeof(lapis_va::LapisDXVA_Slice_H264_Short))
      || m_subBitstreamSize == 0) {
       LapisVaLog(m_debugLog,
         "[LapisD3D11VA] EndFrame missing buffers: codec=%u pp=%u need=%u sl=%u bs=%u",
@@ -592,13 +739,53 @@ namespace dxvk {
       return S_OK;
     }
 
+    if (m_vpuCodec == 7) {
+      lapis_va::LapisDXVA_PicParams_AV1 pp;
+      std::memcpy(&pp, m_picParamsBuf.data(), sizeof(pp));
+
+      size_t tileCount = m_subSliceCtrlSize / sizeof(lapis_va::LapisDXVA_Tile_AV1);
+      const auto* tilePtr = reinterpret_cast<const lapis_va::LapisDXVA_Tile_AV1*>(m_sliceCtrlBuf.data());
+
+      // Flush previous pending AV1 frame with exact refresh_frame_flags inferred from current frame
+      if (m_av1HasPending) {
+        uint8_t rf = InferAv1RefreshFlags(m_av1Pending.pp, pp);
+        HRESULT fhr = FlushAv1Pending(pImmCtx, rf);
+        if (FAILED(fhr)) {
+          m_currentView = nullptr;
+          return fhr;
+        }
+      }
+
+      bool emitSeq = !m_haveLastPp
+                  || Av1ParamsRequireSeqHdr(pp, m_lastAv1Pp)
+                  || (pp.format.frame_type == 0);
+      if (!m_haveLastPp || Av1ParamsRequireSeqHdr(pp, m_lastAv1Pp)) {
+        m_lastAv1Pp = pp;
+        m_haveLastPp = true;
+      }
+
+      m_av1Pending.pp = pp;
+      m_av1Pending.tiles.assign(tilePtr, tilePtr + tileCount);
+      m_av1Pending.bitstream.assign(m_bitstreamBuf.data(), m_bitstreamBuf.data() + m_subBitstreamSize);
+      m_av1Pending.view = m_currentView;
+      m_av1Pending.emitSeqHdr = emitSeq;
+      m_av1HasPending = true;
+
+      // Key+show_frame implicitly refreshes all 8 slots (0xFF), so flush immediately
+      HRESULT hr = S_OK;
+      if (pp.format.frame_type == 0 && pp.format.show_frame != 0)
+        hr = FlushAv1Pending(pImmCtx, 0xFFu);
+
+      m_currentView = nullptr;
+      return hr;
+    }
+
     size_t sliceCount = m_subSliceCtrlSize / sizeof(lapis_va::LapisDXVA_Slice_H264_Short);
     const auto* slices = reinterpret_cast<const lapis_va::LapisDXVA_Slice_H264_Short*>(m_sliceCtrlBuf.data());
     bool emitParamSets = false;
     bool assembled = false;
 
     if (m_vpuCodec == 5) {
-      // VP9 DXVA2 already supplies the complete raw frame (uncompressed hdr + compressed hdr + tiles)
       m_annexBBuf.clear();
       if (sliceCount > 0) {
         size_t off = slices[0].BSNALunitDataLocation;
@@ -667,78 +854,9 @@ namespace dxvk {
       return E_FAIL;
     }
 
-    uint64_t ts = ++m_frameSeq;
-    m_pendingViews[ts] = m_currentView;
-
-    // Evict stale pending entries (e.g., VP9 show_frame=0 alt-ref frames recycled by kernel)
-    if (m_pendingViews.size() > 16) {
-      for (auto it = m_pendingViews.begin(); it != m_pendingViews.end(); ) {
-        if (it->first + 16 < ts)
-          it = m_pendingViews.erase(it);
-        else
-          ++it;
-      }
-    }
-
-    size_t submitSize = sizeof(LAPIS_VPU_SUBMIT_HDR) + m_annexBBuf.size();
-    if (m_ioBuf.size() < submitSize)
-      m_ioBuf.resize(submitSize);
-
-    LAPIS_VPU_SUBMIT_HDR hdr = { };
-    hdr.SessionId = m_sessionId;
-    hdr.Flags     = 0;
-    hdr.DataSize  = UINT32(m_annexBBuf.size());
-    hdr.Reserved  = 0;
-    hdr.Timestamp = ts;
-
-    std::memcpy(m_ioBuf.data(), &hdr, sizeof(hdr));
-    std::memcpy(m_ioBuf.data() + sizeof(hdr), m_annexBBuf.data(), m_annexBBuf.size());
-
-    BOOL ok = FALSE;
-    DWORD err = 0;
-    DWORD bytesRet = 0;
-    for (int attempt = 0; attempt < 25; ++attempt) {
-      ok = DeviceIoControl(
-        m_vpuHandle,
-        IOCTL_LAPIS_VPU_SUBMIT_BITSTREAM,
-        m_ioBuf.data(), DWORD(submitSize),
-        nullptr, 0,
-        &bytesRet, nullptr);
-      if (ok)
-        break;
-      err = GetLastError();
-      if (err != ERROR_BUSY)
-        break;
-      DrainFrames(pImmCtx, 0);
-      Sleep(1);
-    }
-
-    if (!ok) {
-      LapisVaLog(m_debugLog,
-        "[LapisD3D11VA] SUBMIT_BITSTREAM failed ts=%llu size=%u err=%lu",
-        (unsigned long long)ts, hdr.DataSize, (unsigned long)err);
-      m_pendingViews.erase(ts);
-      m_currentView = nullptr;
-      return HRESULT_FROM_WIN32(err ? err : ERROR_GEN_FAILURE);
-    }
-
-    ++m_framesSubmitted;
-    if (m_debugLog && (m_framesSubmitted <= 5 || (m_framesSubmitted % 30) == 0)) {
-      LapisVaLog(m_debugLog,
-        "[LapisD3D11VA] Submitted frame #%llu codec=%u ts=%llu annexb=%u slices=%zu psets=%d",
-        (unsigned long long)m_framesSubmitted, m_vpuCodec,
-        (unsigned long long)ts,
-        hdr.DataSize, sliceCount, emitParamSets ? 1 : 0);
-    }
-
-    // Non-blocking mid-stream for max throughput; wait briefly only on startup or backpressure.
-    int waitPolls = (m_framesSubmitted == 1) ? 8
-                  : (m_pendingViews.size() >= 6) ? 4
-                  : 0;
-    DrainFrames(pImmCtx, waitPolls);
-
+    HRESULT hr = SubmitPacketToVpu(pImmCtx, m_currentView, m_annexBBuf, emitParamSets, sliceCount);
     m_currentView = nullptr;
-    return S_OK;
+    return hr;
   }
 
 }

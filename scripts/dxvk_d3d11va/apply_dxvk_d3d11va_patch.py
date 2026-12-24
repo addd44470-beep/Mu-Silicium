@@ -41,6 +41,8 @@ def main() -> None:
         "lapis_h264_annexb.cpp",
         "lapis_hevc_annexb.h",
         "lapis_hevc_annexb.cpp",
+        "lapis_av1_obu.h",
+        "lapis_av1_obu.cpp",
         "lapis_d3d11_video_decoder.h",
         "lapis_d3d11_video_decoder.cpp",
     ]:
@@ -59,6 +61,7 @@ def main() -> None:
         "  'd3d11_video.cpp',\n"
         "  'lapis_h264_annexb.cpp',\n"
         "  'lapis_hevc_annexb.cpp',\n"
+        "  'lapis_av1_obu.cpp',\n"
         "  'lapis_d3d11_video_decoder.cpp',\n",
         "meson.build d3d11_src",
     )
@@ -187,7 +190,7 @@ def main() -> None:
         r"Logger::err\(\"D3D11VideoDevice::GetVideoDecoderProfileCount: Stub\"\);\s*"
         r"return 0;\s*\}",
         "  UINT STDMETHODCALLTYPE D3D11VideoDevice::GetVideoDecoderProfileCount() {\n"
-        "    return 3;\n"
+        "    return 4;\n"
         "  }",
         "GetVideoDecoderProfileCount",
     )
@@ -216,6 +219,10 @@ def main() -> None:
         "      *pDecoderProfile = LAPIS_DXVA2_ModeVP9_VLD_Profile0;\n"
         "      return S_OK;\n"
         "    }\n"
+        "    if (Index == 3) {\n"
+        "      *pDecoderProfile = LAPIS_DXVA2_ModeAV1_VLD_Profile0;\n"
+        "      return S_OK;\n"
+        "    }\n"
         "    return E_INVALIDARG;\n"
         "  }",
         "GetVideoDecoderProfile",
@@ -237,7 +244,8 @@ def main() -> None:
         "      return E_INVALIDARG;\n"
         "    *pSupported = ((*pDecoderProfile == LAPIS_DXVA2_ModeH264_VLD_NoFGT\n"
         "                   || *pDecoderProfile == LAPIS_DXVA2_ModeHEVC_VLD_Main\n"
-        "                   || *pDecoderProfile == LAPIS_DXVA2_ModeVP9_VLD_Profile0)\n"
+        "                   || *pDecoderProfile == LAPIS_DXVA2_ModeVP9_VLD_Profile0\n"
+        "                   || *pDecoderProfile == LAPIS_DXVA2_ModeAV1_VLD_Profile0)\n"
         "                   && Format == DXGI_FORMAT_NV12) ? TRUE : FALSE;\n"
         "    return S_OK;\n"
         "  }",
@@ -258,7 +266,8 @@ def main() -> None:
         "      return E_INVALIDARG;\n"
         "    if ((pDesc->Guid == LAPIS_DXVA2_ModeH264_VLD_NoFGT\n"
         "      || pDesc->Guid == LAPIS_DXVA2_ModeHEVC_VLD_Main\n"
-        "      || pDesc->Guid == LAPIS_DXVA2_ModeVP9_VLD_Profile0)\n"
+        "      || pDesc->Guid == LAPIS_DXVA2_ModeVP9_VLD_Profile0\n"
+        "      || pDesc->Guid == LAPIS_DXVA2_ModeAV1_VLD_Profile0)\n"
         "     && pDesc->OutputFormat == DXGI_FORMAT_NV12) {\n"
         "      *pCount = 1;\n"
         "    } else {\n"
@@ -286,7 +295,8 @@ def main() -> None:
         "    if (Index != 0\n"
         "     || (pDesc->Guid != LAPIS_DXVA2_ModeH264_VLD_NoFGT\n"
         "      && pDesc->Guid != LAPIS_DXVA2_ModeHEVC_VLD_Main\n"
-        "      && pDesc->Guid != LAPIS_DXVA2_ModeVP9_VLD_Profile0)\n"
+        "      && pDesc->Guid != LAPIS_DXVA2_ModeVP9_VLD_Profile0\n"
+        "      && pDesc->Guid != LAPIS_DXVA2_ModeAV1_VLD_Profile0)\n"
         "     || pDesc->OutputFormat != DXGI_FORMAT_NV12)\n"
         "      return E_INVALIDARG;\n"
         "    std::memset(pConfig, 0, sizeof(*pConfig));\n"
