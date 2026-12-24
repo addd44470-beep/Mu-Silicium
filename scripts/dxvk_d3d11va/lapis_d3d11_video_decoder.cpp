@@ -844,64 +844,85 @@ namespace dxvk {
             }
           }
         } else {
-          // Heuristic fallback (only when flushed early by SyncSlice without nextRefMap)
-          bool inUse[8] = {};
-          int golden = -1;
-          if (!isIntra) {
-            for (int r = 0; r < 7; ++r)
-              inUse[ppRemap.frame_refs[r].Index & 7u] = true;
-            golden = ppRemap.frame_refs[3].Index & 7u;
-          }
-          int evictSlot = -1;
-          uint64_t bestSeq = ~0ULL;
-          for (int s = 0; s < 8; ++s) {
-            uint8_t t = m_av1SlotTex[s];
-            bool stillNeeded = false;
-            if (t != 0xFFu && t != pp.CurrPicTextureIndex) {
-              for (int d = 0; d < 8; ++d) {
-                if (pp.RefFrameMapTextureIndex[d] == t) { stillNeeded = true; break; }
+          // Flushed early by SyncSlice without nextRefMap.
+          // If this displayed inter frame references a future frame (order_hint > cur),
+          // it is a leaf B-frame in a pyramid GOP whose real refresh_frame_flags is 0x00;
+          // do NOT evict any live reference slot!
+          bool hasFutureRef = false;
+          if (!isIntra && pp.order_hint_bits > 0) {
+            const int32_t half = 1 << (pp.order_hint_bits - 1u);
+            for (int r = 0; r < 7; ++r) {
+              int s = ppRemap.frame_refs[r].Index & 7;
+              int32_t diff = int32_t(m_av1RefOrderHints[s]) - int32_t(pp.order_hint);
+              int32_t dist = (diff & (half - 1)) - (diff & half);
+              if (dist > 0) {
+                hasFutureRef = true;
+                break;
               }
             }
-            if (!stillNeeded && m_av1SlotSeq[s] < bestSeq) {
-              evictSlot = s;
-              bestSeq = m_av1SlotSeq[s];
-            }
           }
-          if (evictSlot < 0) {
-            for (int s = 7; s >= 0; --s) {
-              int dupCount = 0;
-              for (int k = 0; k < 8; ++k) {
-                if (m_av1SlotTex[k] == m_av1SlotTex[s]) dupCount++;
+          if (hasFutureRef && pp.format.show_frame != 0) {
+            rf = 0x00u;
+          } else {
+            // Heuristic fallback for IPPP / forward-only streams without lookahead
+            bool inUse[8] = {};
+            int golden = -1;
+            if (!isIntra) {
+              for (int r = 0; r < 7; ++r)
+                inUse[ppRemap.frame_refs[r].Index & 7u] = true;
+              golden = ppRemap.frame_refs[3].Index & 7u;
+            }
+            int evictSlot = -1;
+            uint64_t bestSeq = ~0ULL;
+            for (int s = 0; s < 8; ++s) {
+              uint8_t t = m_av1SlotTex[s];
+              bool stillNeeded = false;
+              if (t != 0xFFu && t != pp.CurrPicTextureIndex) {
+                for (int d = 0; d < 8; ++d) {
+                  if (pp.RefFrameMapTextureIndex[d] == t) { stillNeeded = true; break; }
+                }
               }
-              if (dupCount > 1) { evictSlot = s; break; }
+              if (!stillNeeded && m_av1SlotSeq[s] < bestSeq) {
+                evictSlot = s;
+                bestSeq = m_av1SlotSeq[s];
+              }
             }
-          }
-          if (evictSlot < 0 && pp.order_hint_bits > 0) {
-            int32_t bestDist = 0;
-            bestSeq = ~0ULL;
-            for (int pass = 0; pass < 2 && evictSlot < 0; ++pass) {
-              for (int s = 0; s < 8; ++s) {
-                if (pass == 0 ? inUse[s] : (s == golden)) continue;
-                int32_t diff = int32_t(m_av1RefOrderHints[s]) - int32_t(pp.order_hint);
-                int32_t m = 1 << (pp.order_hint_bits - 1u);
-                int32_t dist = (diff & (m - 1)) - (diff & m);
-                if (dist < 0 && (evictSlot < 0 || dist < bestDist || (dist == bestDist && m_av1SlotSeq[s] < bestSeq))) {
-                  evictSlot = s;
-                  bestDist = dist;
-                  bestSeq = m_av1SlotSeq[s];
+            if (evictSlot < 0) {
+              for (int s = 7; s >= 0; --s) {
+                int dupCount = 0;
+                for (int k = 0; k < 8; ++k) {
+                  if (m_av1SlotTex[k] == m_av1SlotTex[s]) dupCount++;
+                }
+                if (dupCount > 1) { evictSlot = s; break; }
+              }
+            }
+            if (evictSlot < 0 && pp.order_hint_bits > 0) {
+              int32_t bestDist = 0;
+              bestSeq = ~0ULL;
+              for (int pass = 0; pass < 2 && evictSlot < 0; ++pass) {
+                for (int s = 0; s < 8; ++s) {
+                  if (pass == 0 ? inUse[s] : (s == golden)) continue;
+                  int32_t diff = int32_t(m_av1RefOrderHints[s]) - int32_t(pp.order_hint);
+                  int32_t m = 1 << (pp.order_hint_bits - 1u);
+                  int32_t dist = (diff & (m - 1)) - (diff & m);
+                  if (dist < 0 && (evictSlot < 0 || dist < bestDist || (dist == bestDist && m_av1SlotSeq[s] < bestSeq))) {
+                    evictSlot = s;
+                    bestDist = dist;
+                    bestSeq = m_av1SlotSeq[s];
+                  }
                 }
               }
             }
-          }
-          if (evictSlot < 0) {
-            bestSeq = ~0ULL;
-            for (int s = 0; s < 8; ++s) {
-              if (s == golden) continue;
-              if (m_av1SlotSeq[s] < bestSeq) { evictSlot = s; bestSeq = m_av1SlotSeq[s]; }
+            if (evictSlot < 0) {
+              bestSeq = ~0ULL;
+              for (int s = 0; s < 8; ++s) {
+                if (s == golden) continue;
+                if (m_av1SlotSeq[s] < bestSeq) { evictSlot = s; bestSeq = m_av1SlotSeq[s]; }
+              }
             }
+            if (evictSlot < 0) evictSlot = 0;
+            rf = uint8_t(1u << (evictSlot & 7));
           }
-          if (evictSlot < 0) evictSlot = 0;
-          rf = uint8_t(1u << (evictSlot & 7));
         }
       }
     }
