@@ -400,6 +400,7 @@ def main() -> None:
         "    (void)pKey;\n"
         "    if (!pDecoder)\n"
         "      return E_INVALIDARG;\n"
+        "    D3D10DeviceLock lock = m_ctx->LockContext();\n"
         "    return static_cast<D3D11VideoDecoder*>(pDecoder)->BeginFrame(m_ctx, pView);\n"
         "  }",
         "DecoderBeginFrame",
@@ -415,9 +416,25 @@ def main() -> None:
         "          ID3D11VideoDecoder*             pDecoder) {\n"
         "    if (!pDecoder)\n"
         "      return E_INVALIDARG;\n"
+        "    D3D10DeviceLock lock = m_ctx->LockContext();\n"
         "    return static_cast<D3D11VideoDecoder*>(pDecoder)->EndFrame(m_ctx);\n"
         "  }",
         "DecoderEndFrame",
+    )
+
+    vid = replace_once(
+        vid,
+        "      BlitStream(streamState, &pStreams[i]);\n",
+        "      if (pStreams[i].pInputSurface) {\n"
+        "        Com<ID3D11Resource> inRes;\n"
+        "        pStreams[i].pInputSurface->GetResource(&inRes);\n"
+        "        D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC inDesc = { };\n"
+        "        pStreams[i].pInputSurface->GetDesc(&inDesc);\n"
+        "        if (inRes != nullptr && inDesc.ViewDimension == D3D11_VPIV_DIMENSION_TEXTURE2D)\n"
+        "          LapisSyncVideoDecoderSlice(m_ctx, inRes.ptr(), inDesc.Texture2D.ArraySlice);\n"
+        "      }\n\n"
+        "      BlitStream(streamState, &pStreams[i]);\n",
+        "VideoProcessorBlt SyncSlice",
     )
 
     vid = replace_regex_once(
@@ -493,6 +510,46 @@ def main() -> None:
         "        srcTexture, &srcLayers, srcOffset,\n"
         "        srcExtent);\n",
         "d3d11_context.cpp CopySubresourceRegionBase sync",
+    )
+    ctx = replace_once(
+        ctx,
+        "      // The subresource count must match as well\n"
+        "      if (dstDesc->ArraySize != srcDesc->ArraySize\n"
+        "       || dstDesc->MipLevels != srcDesc->MipLevels)\n"
+        "        return;\n",
+        "      // The subresource count must match as well\n"
+        "      if (dstDesc->ArraySize != srcDesc->ArraySize\n"
+        "       || dstDesc->MipLevels != srcDesc->MipLevels)\n"
+        "        return;\n\n"
+        "      if (srcDesc->BindFlags & D3D11_BIND_DECODER) {\n"
+        "        for (uint32_t s = 0; s < srcDesc->ArraySize; s++)\n"
+        "          LapisSyncVideoDecoderSlice(static_cast<ContextType*>(this), pSrcResource, s);\n"
+        "      }\n",
+        "d3d11_context.cpp CopyResource sync",
+    )
+    ctx = replace_once(
+        ctx,
+        "    SetShaderResources<DxbcProgramType::PixelShader>(\n"
+        "      StartSlot, NumViews, ppShaderResourceViews);\n",
+        "    if (ppShaderResourceViews && LapisHasActiveVideoDecoders()) {\n"
+        "      for (UINT i = 0; i < NumViews; i++) {\n"
+        "        if (ppShaderResourceViews[i]) {\n"
+        "          Com<ID3D11Resource> res;\n"
+        "          ppShaderResourceViews[i]->GetResource(&res);\n"
+        "          auto tex = res != nullptr ? GetCommonTexture(res.ptr()) : nullptr;\n"
+        "          if (tex && (tex->Desc()->BindFlags & D3D11_BIND_DECODER)) {\n"
+        "            D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = { };\n"
+        "            ppShaderResourceViews[i]->GetDesc(&srvDesc);\n"
+        "            UINT slice = (srvDesc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DARRAY)\n"
+        "              ? srvDesc.Texture2DArray.FirstArraySlice : 0u;\n"
+        "            LapisSyncVideoDecoderSlice(static_cast<ContextType*>(this), res.ptr(), slice);\n"
+        "          }\n"
+        "        }\n"
+        "      }\n"
+        "    }\n\n"
+        "    SetShaderResources<DxbcProgramType::PixelShader>(\n"
+        "      StartSlot, NumViews, ppShaderResourceViews);\n",
+        "d3d11_context.cpp PSSetShaderResources sync",
     )
     with open(ctx_path, "w", encoding="utf-8") as f:
         f.write(ctx)

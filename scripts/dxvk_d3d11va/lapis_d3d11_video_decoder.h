@@ -212,6 +212,8 @@ namespace dxvk {
 
   };
 
+  bool LapisHasActiveVideoDecoders();
+
   void LapisSyncVideoDecoderSlice(
           D3D11ImmediateContext*          pImmCtx,
           ID3D11Resource*                 pResource,

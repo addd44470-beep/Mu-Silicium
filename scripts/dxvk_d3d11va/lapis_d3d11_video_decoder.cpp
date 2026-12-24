@@ -2,6 +2,7 @@
 #include "d3d11_context_imm.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 
@@ -11,6 +12,7 @@ namespace dxvk {
 
     static std::mutex g_decodersMutex;
     static std::vector<D3D11VideoDecoder*> g_decoders;
+    static std::atomic<uint32_t> g_decoderCount{ 0 };
 
     static bool IsLapisD3d11vaDebugEnabled() {
       char env[16] = { };
@@ -231,6 +233,7 @@ namespace dxvk {
     {
       std::lock_guard<std::mutex> regLock(g_decodersMutex);
       g_decoders.push_back(this);
+      g_decoderCount.store(uint32_t(g_decoders.size()), std::memory_order_release);
     }
   }
 
@@ -239,6 +242,7 @@ namespace dxvk {
     {
       std::lock_guard<std::mutex> regLock(g_decodersMutex);
       g_decoders.erase(std::remove(g_decoders.begin(), g_decoders.end(), this), g_decoders.end());
+      g_decoderCount.store(uint32_t(g_decoders.size()), std::memory_order_release);
     }
     std::lock_guard<std::mutex> lock(m_mutex);
     CloseVpuSession();
@@ -401,6 +405,17 @@ namespace dxvk {
       DrainFrames(pImmCtx, 0);
 
     m_currentView      = static_cast<D3D11VideoDecoderOutputView*>(pView);
+    ID3D11Resource* curRes = m_currentView->GetResourcePtr();
+    UINT curSlice = m_currentView->GetArraySlice();
+    for (auto it = m_pendingViews.begin(); it != m_pendingViews.end(); ) {
+      if (it->second != nullptr
+       && it->second->GetResourcePtr() == curRes
+       && it->second->GetArraySlice() == curSlice) {
+        it = m_pendingViews.erase(it);
+      } else {
+        ++it;
+      }
+    }
     m_subPicParamsSize = 0;
     m_subQmatrixSize   = 0;
     m_subSliceCtrlSize = 0;
@@ -597,11 +612,16 @@ namespace dxvk {
   }
 
 
+  bool LapisHasActiveVideoDecoders() {
+    return g_decoderCount.load(std::memory_order_acquire) != 0;
+  }
+
+
   void LapisSyncVideoDecoderSlice(
           D3D11ImmediateContext*          pImmCtx,
           ID3D11Resource*                 pResource,
           UINT                            slice) {
-    if (!pImmCtx || !pResource)
+    if (!pImmCtx || !pResource || !LapisHasActiveVideoDecoders())
       return;
 
     std::vector<Com<D3D11VideoDecoder>> active;
@@ -648,8 +668,6 @@ namespace dxvk {
         if (it != m_pendingViews.end()) {
           target = it->second;
           m_pendingViews.erase(it);
-        } else {
-          target = m_currentView;
         }
 
         if (target != nullptr)
