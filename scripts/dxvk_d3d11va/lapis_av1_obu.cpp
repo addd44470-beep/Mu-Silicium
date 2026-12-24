@@ -179,13 +179,15 @@ static uint8_t ChooseAv1LevelIdx(uint32_t w, uint32_t h) {
 }
 
 static uint8_t ReverseLrType(uint8_t dxvaType) {
-    // DXVA2 / FFmpeg remap: {0:NONE, 1:SWITCHABLE, 2:WIENER, 3:SGRPROJ}
-    // AV1 bitstream: 0=NONE, 1=WIENER, 2=SGRPROJ, 3=SWITCHABLE
+    // FFmpeg libavcodec/dxva2_av1.c:
+    //   remap_lr_type[4] = { AV1_RESTORE_NONE(0), AV1_RESTORE_SWITCHABLE(3),
+    //                        AV1_RESTORE_WIENER(1), AV1_RESTORE_SGRPROJ(2) };
+    // Exact inverse mapping (DXVA -> AV1 bitstream lr_type):
     switch (dxvaType) {
-        case 0: return 0;
-        case 1: return 3;
-        case 2: return 1;
-        case 3: return 2;
+        case 0: return 0; // NONE       -> 0
+        case 1: return 2; // SGRPROJ    -> 2
+        case 2: return 3; // SWITCHABLE -> 3
+        case 3: return 1; // WIENER     -> 1
         default: return 0;
     }
 }
