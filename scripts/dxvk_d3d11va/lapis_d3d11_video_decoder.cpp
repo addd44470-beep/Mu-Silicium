@@ -908,6 +908,38 @@ namespace dxvk {
         m_bitstreamBuf.data(), m_subBitstreamSize,
         emitSeq, m_annexBBuf);
 
+      if (m_debugLog && m_av1Seq < 4) {
+        char hex[128] = {};
+        size_t nhex = std::min<size_t>(m_annexBBuf.size(), 48);
+        for (size_t i = 0; i < nhex; ++i)
+          snprintf(hex + i * 2, 3, "%02x", m_annexBBuf[i]);
+        LapisVaLog(m_debugLog,
+          "[LapisD3D11VA] AV1HDR #%llu dq=%u/%u dlf=%u/%u/%u lf=[%u,%u,%u,%u] sh=%u mrd=%u/%u "
+          "cd=%u/%u y0=(%u,%u) uv0=(%u,%u) lrT=[%u,%u,%u] lrS=[%u,%u,%u] tx=%u rtx=%u "
+          "bs=%u tile0=%u/%u obu=%zu hex=%s",
+          (unsigned long long)(m_av1Seq + 1),
+          (unsigned)pp.quantization.delta_q_present, (unsigned)pp.quantization.delta_q_res,
+          (unsigned)pp.loop_filter.delta_lf_present, (unsigned)pp.loop_filter.delta_lf_res, (unsigned)pp.loop_filter.delta_lf_multi,
+          (unsigned)pp.loop_filter.filter_level[0], (unsigned)pp.loop_filter.filter_level[1],
+          (unsigned)pp.loop_filter.filter_level_u, (unsigned)pp.loop_filter.filter_level_v,
+          (unsigned)pp.loop_filter.sharpness_level,
+          (unsigned)pp.loop_filter.mode_ref_delta_enabled, (unsigned)pp.loop_filter.mode_ref_delta_update,
+          (unsigned)pp.cdef.damping, (unsigned)pp.cdef.bits,
+          (unsigned)pp.cdef.y_strengths[0].primary, (unsigned)pp.cdef.y_strengths[0].secondary,
+          (unsigned)pp.cdef.uv_strengths[0].primary, (unsigned)pp.cdef.uv_strengths[0].secondary,
+          (unsigned)pp.loop_filter.frame_restoration_type[0],
+          (unsigned)pp.loop_filter.frame_restoration_type[1],
+          (unsigned)pp.loop_filter.frame_restoration_type[2],
+          (unsigned)pp.loop_filter.log2_restoration_unit_size[0],
+          (unsigned)pp.loop_filter.log2_restoration_unit_size[1],
+          (unsigned)pp.loop_filter.log2_restoration_unit_size[2],
+          (unsigned)pp.coding.tx_mode, (unsigned)pp.coding.reduced_tx_set,
+          m_subBitstreamSize,
+          tileCount ? tilePtr[0].DataOffset : 0u,
+          tileCount ? tilePtr[0].DataSize : 0u,
+          m_annexBBuf.size(), hex);
+      }
+
       ++m_av1Seq;
       for (int s = 0; s < 8; ++s) {
         if ((rf >> s) & 1u) {
