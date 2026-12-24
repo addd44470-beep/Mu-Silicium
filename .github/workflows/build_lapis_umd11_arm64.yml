@@ -49,14 +49,18 @@ jobs:
           $incUcrt   = (Get-ChildItem "$sdkPkg\c\Include" -Recurse -Filter "stdio.h" | Select-Object -First 1).DirectoryName
           $incUm     = (Get-ChildItem "$sdkPkg\c\Include" -Recurse -Filter "windows.h" | Select-Object -First 1).DirectoryName
           $incShared = (Get-ChildItem "$sdkPkg\c\Include" -Recurse -Filter "winapifamily.h" | Select-Object -First 1).DirectoryName
-          $incWdkUm  = (Get-ChildItem "$wdkPkg\c\Include" -Recurse -Filter "d3d10umddi.h" | Select-Object -First 1).DirectoryName
-          $incWdkSh  = (Get-ChildItem "$wdkPkg\c\Include" -Recurse -Filter "d3dkmthk.h" | Select-Object -First 1).DirectoryName
+          $incWdkUm  = (Get-ChildItem "$wdkPkg\c\Include" -Recurse -Filter "d3d10umddi.h" -EA SilentlyContinue | Select-Object -First 1).DirectoryName
+          $incWdkSh  = (Get-ChildItem "$wdkPkg\c\Include","$sdkPkg\c\Include" -Recurse -Filter "d3dkmthk.h" -EA SilentlyContinue | Select-Object -First 1).DirectoryName
+          $incWdkKm  = (Get-ChildItem "$wdkPkg\c\Include" -Recurse -Filter "d3dkmddi.h" -EA SilentlyContinue | Select-Object -First 1).DirectoryName
 
           $libUcrt   = (Get-ChildItem "$sdkArmPkg\c\Lib" -Recurse -Filter "libucrt.lib" | Where-Object { $_.FullName -match "arm64" } | Select-Object -First 1).DirectoryName
           $libUm     = (Get-ChildItem "$sdkArmPkg\c\Lib" -Recurse -Filter "kernel32.lib" | Where-Object { $_.FullName -match "arm64" } | Select-Object -First 1).DirectoryName
           $libVc     = "$vcTools\lib\arm64"
 
-          Write-Host "INC wdkUm=$incWdkUm wdkSh=$incWdkSh um=$incUm shared=$incShared ucrt=$incUcrt"
+          $incDirs = @("umd11_src", $incWdkUm, $incWdkSh, $incWdkKm, $incUm, $incShared, $incUcrt, "$vcTools\include") | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
+          $incFlags = @()
+          foreach ($d in $incDirs) { $incFlags += "/I"; $incFlags += $d }
+          Write-Host ("INC=" + ($incDirs -join ";"))
           New-Item -ItemType Directory -Force -Path out_umd11 | Out-Null
 
           $srcs = @("lapis_umd11_adapter.cpp", "lapis_umd11_video.cpp", "lapis_umd11_vpu.cpp")
@@ -67,7 +71,7 @@ jobs:
             & $cl /nologo /c /O2 /MT /std:c++17 /W3 /wd4100 /wd4201 /wd4214 `
               /D "_ARM64_" /D "ARM64" /D "_WIN64" /D "WINVER=0x0A00" /D "_WIN32_WINNT=0x0A00" /D "NTDDI_VERSION=0x0A000010" `
               /D "LAPIS_UMD11_FLAT_INCLUDES=1" `
-              /I "umd11_src" /I "$incWdkUm" /I "$incWdkSh" /I "$incUm" /I "$incShared" /I "$incUcrt" /I "$vcTools\include" `
+              @incFlags `
               /Fo"$obj" "umd11_src\$s"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
