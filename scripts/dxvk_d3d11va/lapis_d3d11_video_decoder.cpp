@@ -843,8 +843,7 @@ namespace dxvk {
               }
             }
           }
-        }
-        if (rf == 0x00u) {
+        } else {
           // Heuristic fallback (only when flushed early by SyncSlice without nextRefMap)
           bool inUse[8] = {};
           int golden = -1;
