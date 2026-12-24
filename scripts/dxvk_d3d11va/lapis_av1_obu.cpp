@@ -442,10 +442,14 @@ bool AssembleAv1ObuFrame(
             ++colCount;
         }
         actualTileCols = colCount ? colCount : 1u;
-        uint32_t effMaxTileAreaSb = (minLog2Tiles > 0u)
-            ? ((sbRows * sbCols) >> (minLog2Tiles + 1u))
-            : (sbRows * sbCols);
-        uint32_t maxTileHeightSb = std::max(1u, effMaxTileAreaSb / widestTileSb);
+        // AV1 §5.9.15: maxTileHeightSb = max(1, maxTileAreaSb / widestTileSb)
+        // where maxTileAreaSb is already clamped by MAX_TILE_AREA (4096*2304).
+        uint32_t maxTileHeightSb = std::max(1u, maxTileAreaSb / widestTileSb);
+        if (minLog2Tiles > 0u) {
+            uint32_t minArea = (sbRows * sbCols) >> (minLog2Tiles + 1u);
+            if (minArea > 0u && (minArea / widestTileSb) < maxTileHeightSb)
+                maxTileHeightSb = std::max(1u, minArea / widestTileSb);
+        }
         startSb = 0;
         uint32_t rowCount = 0;
         for (uint32_t i = 0; i < 64u && startSb < sbRows; ++i) {

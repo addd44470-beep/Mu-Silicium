@@ -828,10 +828,17 @@ namespace dxvk {
       // Choose VPU OBU slot(s) to refresh without needing lookahead
       uint8_t rf = 0xFFu;
       if (!isKeyShow && !isSwitch) {
+        bool inUse[8] = {};
+        if (!isIntra) {
+          for (int r = 0; r < 7; ++r) {
+            inUse[ppRemap.frame_refs[r].Index & 7u] = true;
+          }
+        }
         int evictSlot = -1;
         // 1. Prefer an unused slot or a slot holding a texture no longer in DXVA RefFrameMapTextureIndex
         uint64_t bestSeq = ~0ULL;
         for (int s = 0; s < 8; ++s) {
+          if (inUse[s]) continue;
           uint8_t t = m_av1SlotTex[s];
           bool stillNeeded = false;
           if (t != 0xFFu && t != pp.CurrPicTextureIndex) {
@@ -844,9 +851,10 @@ namespace dxvk {
             bestSeq = m_av1SlotSeq[s];
           }
         }
-        // 2. Otherwise prefer a duplicate slot (e.g. after keyframe 0xFF populated all 8 slots with the same texture)
+        // 2. Otherwise prefer a duplicate slot not actively referenced by current frame
         if (evictSlot < 0) {
           for (int s = 7; s >= 0; --s) {
+            if (inUse[s]) continue;
             int dupCount = 0;
             for (int k = 0; k < 8; ++k) {
               if (m_av1SlotTex[k] == m_av1SlotTex[s]) dupCount++;
@@ -854,13 +862,15 @@ namespace dxvk {
             if (dupCount > 1) { evictSlot = s; break; }
           }
         }
-        // 3. Fallback: oldest slot
+        // 3. Fallback: oldest slot not in active frame_refs
         if (evictSlot < 0) {
           bestSeq = ~0ULL;
           for (int s = 0; s < 8; ++s) {
+            if (inUse[s]) continue;
             if (m_av1SlotSeq[s] < bestSeq) { evictSlot = s; bestSeq = m_av1SlotSeq[s]; }
           }
         }
+        if (evictSlot < 0) evictSlot = 0;
         rf = uint8_t(1u << (evictSlot & 7));
       }
 
