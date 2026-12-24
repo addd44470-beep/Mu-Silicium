@@ -874,6 +874,34 @@ namespace dxvk {
         rf = uint8_t(1u << (evictSlot & 7));
       }
 
+      const bool origShow  = (pp.format.show_frame != 0);
+      if (!origShow && (pp.format.frame_type == 1 || pp.format.frame_type == 2)) {
+        // Force VPU to emit hidden alt-ref frames so their DXVA texture slice
+        // is populated before a subsequent show_existing_frame displays it.
+        ppRemap.format.show_frame = 1;
+      }
+
+      if (m_debugLog && m_av1Seq < 12) {
+        LapisVaLog(m_debugLog,
+          "[LapisD3D11VA] AV1 #%llu ft=%u show=%d->%d er=%d oh=%u/%u prf=%u rf=0x%02x cur=%u "
+          "refs=[%u,%u,%u,%u,%u,%u,%u] tiles=%ux%u q=%u seg=%u cdef=%u lr=%u",
+          (unsigned long long)(m_av1Seq + 1),
+          (unsigned)pp.format.frame_type,
+          origShow ? 1 : 0, (int)ppRemap.format.show_frame,
+          (isSwitch || isKeyShow) ? 1 : 0,
+          (unsigned)pp.order_hint, (unsigned)pp.order_hint_bits,
+          (unsigned)pp.primary_ref_frame, (unsigned)rf,
+          (unsigned)pp.CurrPicTextureIndex,
+          (unsigned)ppRemap.frame_refs[0].Index, (unsigned)ppRemap.frame_refs[1].Index,
+          (unsigned)ppRemap.frame_refs[2].Index, (unsigned)ppRemap.frame_refs[3].Index,
+          (unsigned)ppRemap.frame_refs[4].Index, (unsigned)ppRemap.frame_refs[5].Index,
+          (unsigned)ppRemap.frame_refs[6].Index,
+          (unsigned)pp.tiles.cols, (unsigned)pp.tiles.rows,
+          (unsigned)pp.quantization.base_qindex,
+          (unsigned)pp.segmentation.enabled,
+          (unsigned)pp.coding.cdef, (unsigned)pp.coding.restoration);
+      }
+
       bool ok = lapis_va::AssembleAv1ObuFrame(
         ppRemap, rf, m_av1RefOrderHints,
         tilePtr, tileCount,
