@@ -149,9 +149,6 @@ namespace dxvk {
       const std::vector<uint8_t>&           packet,
             bool                            emitParamSets,
             size_t                          sliceCount);
-    HRESULT FlushAv1Pending(
-            D3D11ImmediateContext*          pImmCtx,
-            uint8_t                         refreshFrameFlags);
     void UploadNv12Frame(
             D3D11ImmediateContext*          pImmCtx,
             D3D11VideoDecoderOutputView*    pView,
@@ -177,16 +174,10 @@ namespace dxvk {
     bool       m_haveLastQm  = false;
     lapis_va::LapisDXVA_Qmatrix_H264   m_lastQm     = { };
 
-    // AV1 1-frame lookahead to infer exact refresh_frame_flags from next frame's RefFrameMapTextureIndex
-    struct Av1PendingFrame {
-      lapis_va::LapisDXVA_PicParams_AV1        pp = { };
-      std::vector<lapis_va::LapisDXVA_Tile_AV1> tiles;
-      std::vector<uint8_t>                     bitstream;
-      Com<D3D11VideoDecoderOutputView>         view;
-      bool                                     emitSeqHdr = false;
-    };
-    bool            m_av1HasPending    = false;
-    Av1PendingFrame m_av1Pending;
+    // AV1 virtual 8-slot DPB remapper (maps DXVA RefFrameMapTextureIndex -> VPU OBU slots 0..7 with zero lookahead)
+    uint8_t         m_av1SlotTex[8]       = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+    uint64_t        m_av1SlotSeq[8]       = { };
+    uint64_t        m_av1Seq              = 0;
     uint8_t         m_av1RefOrderHints[8] = { };
 
     Com<D3D11VideoDecoderOutputView> m_currentView;

@@ -476,10 +476,12 @@ def main() -> None:
         "      dedicatedRequirements.requiresDedicatedAllocation = VK_TRUE;\n"
         "      dedicatedRequirements.prefersDedicatedAllocation = VK_TRUE;\n"
         "    }\n\n"
-        "    // Force dedicated allocation for multi-plane NV12 image arrays (D3D11VA decoder pools)\n"
+        "    // Force dedicated >=32 MiB allocation for multi-plane NV12 image arrays (D3D11VA decoder pools)\n"
         "    if (createInfo.format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM && createInfo.arrayLayers > 1) {\n"
         "      dedicatedRequirements.requiresDedicatedAllocation = VK_TRUE;\n"
         "      dedicatedRequirements.prefersDedicatedAllocation = VK_TRUE;\n"
+        "      if (requirements.memoryRequirements.size < (32ull << 20))\n"
+        "        requirements.memoryRequirements.size = (32ull << 20);\n"
         "    }\n",
         "dxvk_memory.cpp NV12 array dedicated allocation",
     )
