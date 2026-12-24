@@ -199,6 +199,17 @@ static void WriteDeltaQ(Av1BitWriter& bw, int8_t delta) {
     }
 }
 
+static void WriteSuperresParams(Av1BitWriter& bw, const LapisDXVA_PicParams_AV1& pp) {
+    if (pp.coding.superres) {
+        if (pp.superres_denom > 8 && pp.superres_denom <= 16) {
+            bw.writeBit(1);
+            bw.writeBits((pp.superres_denom - 9u) & 7u, 3);
+        } else {
+            bw.writeBit(0);
+        }
+    }
+}
+
 } // namespace
 
 void SynthesizeAv1SeqHeader(
@@ -318,8 +329,8 @@ bool AssembleAv1ObuFrame(
     if (!showFrame)
         bw.writeBit(pp.format.showable_frame ? 1u : 0u);
 
-    bool errResilient = (frameType == 3); // SWITCH_FRAME implies error_resilient_mode=1
-    if (!errResilient && frameType != 0)
+    bool errResilient = (frameType == 3) || isKeyAndShow; // SWITCH_FRAME and KEY+show_frame imply error_resilient_mode=1
+    if (!errResilient)
         bw.writeBit(0); // error_resilient_mode = 0
 
     bw.writeBit(pp.coding.disable_cdf_update ? 1u : 0u);
@@ -327,8 +338,9 @@ bool AssembleAv1ObuFrame(
     if (pp.coding.screen_content_tools)
         bw.writeBit(pp.coding.integer_mv ? 1u : 0u);
 
+    // AV1 §5.9.2: frame_size_override_flag IS coded on KEY+show_frame (only omitted on SWITCH_FRAME / reduced_still_picture_header)
     bool frameSizeOverride = (curW != maxW || curH != maxH);
-    if (!isKeyAndShow && !errResilient)
+    if (frameType != 3)
         bw.writeBit(frameSizeOverride ? 1u : 0u);
 
     if (enableOrderHint)
@@ -349,35 +361,30 @@ bool AssembleAv1ObuFrame(
             bw.writeBits((curW - 1u) & 0xFFFFu, 16);
             bw.writeBits((curH - 1u) & 0xFFFFu, 16);
         }
-        if (pp.coding.superres) {
-            if (pp.superres_denom > 8 && pp.superres_denom <= 16) {
-                bw.writeBit(1);
-                bw.writeBits((pp.superres_denom - 9u) & 7u, 3);
-            } else {
-                bw.writeBit(0);
-            }
-        }
+        WriteSuperresParams(bw, pp);
         bw.writeBit(0); // render_and_frame_size_different = 0
-        if (pp.coding.screen_content_tools && !pp.coding.superres)
+        if (pp.coding.screen_content_tools && (!pp.coding.superres || pp.superres_denom <= 8))
             bw.writeBit(pp.coding.intrabc ? 1u : 0u);
     } else {
-        bw.writeBit(0); // frame_refs_short_signaling = 0
+        if (enableOrderHint)
+            bw.writeBit(0); // frame_refs_short_signaling = 0
         for (int i = 0; i < 7; ++i)
             bw.writeBits(pp.frame_refs[i].Index & 7u, 3);
         if (frameSizeOverride && !errResilient) {
-            // found_ref = 0 for all 7 refs -> write explicit frame_size
+            // frame_size_with_refs(): found_ref = 0 for all 7 refs -> write explicit frame_size + render_size
             for (int i = 0; i < 7; ++i)
                 bw.writeBit(0);
             bw.writeBits((curW - 1u) & 0xFFFFu, 16);
             bw.writeBits((curH - 1u) & 0xFFFFu, 16);
-            if (pp.coding.superres) {
-                if (pp.superres_denom > 8 && pp.superres_denom <= 16) {
-                    bw.writeBit(1);
-                    bw.writeBits((pp.superres_denom - 9u) & 7u, 3);
-                } else {
-                    bw.writeBit(0);
-                }
+            WriteSuperresParams(bw, pp);
+            bw.writeBit(0); // render_and_frame_size_different = 0
+        } else {
+            // frame_size() + render_size()
+            if (frameSizeOverride) {
+                bw.writeBits((curW - 1u) & 0xFFFFu, 16);
+                bw.writeBits((curH - 1u) & 0xFFFFu, 16);
             }
+            WriteSuperresParams(bw, pp);
             bw.writeBit(0); // render_and_frame_size_different = 0
         }
         if (!pp.coding.integer_mv)
@@ -412,37 +419,46 @@ bool AssembleAv1ObuFrame(
 
     uint32_t tCols = pp.tiles.cols ? pp.tiles.cols : 1u;
     uint32_t tRows = pp.tiles.rows ? pp.tiles.rows : 1u;
-    if (tCols == 1u && tRows == 1u) {
+    uint32_t actualTileCols = tCols;
+    uint32_t actualTileRows = tRows;
+    if (tCols == 1u && tRows == 1u && minLog2TileCols == 0u && minLog2Tiles == 0u) {
         bw.writeBit(1); // uniform_tile_spacing_flag = 1
         if (minLog2TileCols < maxLog2TileCols)
             bw.writeBit(0);
-        uint32_t minLog2TileRows = (minLog2Tiles > 0) ? minLog2Tiles : 0u;
-        if (minLog2TileRows < maxLog2TileRows)
+        if (minLog2Tiles < maxLog2TileRows)
             bw.writeBit(0);
     } else {
         bw.writeBit(0); // uniform_tile_spacing_flag = 0
+        uint32_t widestTileSb = 1u;
         uint32_t startSb = 0;
-        for (uint32_t i = 0; i < tCols && startSb < sbCols; ++i) {
+        uint32_t colCount = 0;
+        for (uint32_t i = 0; i < 64u && startSb < sbCols; ++i) {
             uint32_t maxWidth = std::min(sbCols - startSb, maxTileWidthSb);
-            uint32_t w = pp.tiles.widths[i] ? uint32_t(pp.tiles.widths[i]) : maxWidth;
+            uint32_t w = (i < tCols && pp.tiles.widths[i]) ? uint32_t(pp.tiles.widths[i]) : maxWidth;
             w = std::max(1u, std::min(w, maxWidth));
-            if (maxWidth > 1u && i + 1u < tCols)
-                bw.writeNS(maxWidth, w - 1u);
+            bw.writeNS(maxWidth, w - 1u);
+            widestTileSb = std::max(widestTileSb, w);
             startSb += w;
+            ++colCount;
         }
-        uint32_t maxTileHeightSb = maxTileAreaSb / std::max(1u, uint32_t(pp.tiles.widths[0] ? pp.tiles.widths[0] : sbCols));
-        maxTileHeightSb = std::max(1u, maxTileHeightSb);
+        actualTileCols = colCount ? colCount : 1u;
+        uint32_t effMaxTileAreaSb = (minLog2Tiles > 0u)
+            ? ((sbRows * sbCols) >> (minLog2Tiles + 1u))
+            : (sbRows * sbCols);
+        uint32_t maxTileHeightSb = std::max(1u, effMaxTileAreaSb / widestTileSb);
         startSb = 0;
-        for (uint32_t i = 0; i < tRows && startSb < sbRows; ++i) {
+        uint32_t rowCount = 0;
+        for (uint32_t i = 0; i < 64u && startSb < sbRows; ++i) {
             uint32_t maxHeight = std::min(sbRows - startSb, maxTileHeightSb);
-            uint32_t h = pp.tiles.heights[i] ? uint32_t(pp.tiles.heights[i]) : maxHeight;
+            uint32_t h = (i < tRows && pp.tiles.heights[i]) ? uint32_t(pp.tiles.heights[i]) : maxHeight;
             h = std::max(1u, std::min(h, maxHeight));
-            if (maxHeight > 1u && i + 1u < tRows)
-                bw.writeNS(maxHeight, h - 1u);
+            bw.writeNS(maxHeight, h - 1u);
             startSb += h;
+            ++rowCount;
         }
-        uint32_t tileColsLog2 = TileLog2(1u, tCols);
-        uint32_t tileRowsLog2 = TileLog2(1u, tRows);
+        actualTileRows = rowCount ? rowCount : 1u;
+        uint32_t tileColsLog2 = TileLog2(1u, actualTileCols);
+        uint32_t tileRowsLog2 = TileLog2(1u, actualTileRows);
         uint32_t tileBits = tileColsLog2 + tileRowsLog2;
         if (tileBits > 0) {
             bw.writeBits(pp.tiles.context_update_id & ((1u << tileBits) - 1u), tileBits);
@@ -658,7 +674,7 @@ bool AssembleAv1ObuFrame(
     // global_motion_params() (§5.9.24)
     if (!frameIsIntra) {
         for (int i = 0; i < 7; ++i) {
-            uint8_t wmtype = pp.frame_refs[i].wmtype & 3u;
+            uint8_t wmtype = pp.frame_refs[i].wminvalid ? 0u : (pp.frame_refs[i].wmtype & 3u);
             if (wmtype == 0) {
                 bw.writeBit(0); // IDENTITY
             } else {
@@ -670,21 +686,27 @@ bool AssembleAv1ObuFrame(
                     bw.writeBit(isTrans ? 1u : 0u);
                 }
                 const int32_t* mat = pp.frame_refs[i].wmmat;
+                // AV1 §5.9.24: k = 2 (GM_ABS_ALPHA_BITS=12, GM_ABS_TRANS_BITS=12, GM_ABS_TRANS_ONLY_BITS=9)
                 if (wmtype == 1) { // TRANSLATION
-                    bw.writeSubexpRef(mat[0] >> 3, 0, -(1 << 14) + 1, 1 << 14, 4);
-                    bw.writeSubexpRef(mat[1] >> 3, 0, -(1 << 14) + 1, 1 << 14, 4);
+                    uint32_t absBits = 9u - (pp.coding.high_precision_mv ? 0u : 1u);
+                    uint32_t precShift = 3u + (pp.coding.high_precision_mv ? 0u : 1u);
+                    int32_t lim = 1 << absBits;
+                    bw.writeSubexpRef(mat[0] >> precShift, 0, -lim, lim + 1, 2);
+                    bw.writeSubexpRef(mat[1] >> precShift, 0, -lim, lim + 1, 2);
                 } else if (wmtype == 2) { // ROTZOOM
-                    bw.writeSubexpRef(mat[2] >> 6, 1 << 10, -(1 << 10) + 1, 1 << 10, 4);
-                    bw.writeSubexpRef(mat[3] >> 6, 0, -(1 << 10) + 1, 1 << 10, 4);
-                    bw.writeSubexpRef(mat[0] >> 3, 0, -(1 << 14) + 1, 1 << 14, 4);
-                    bw.writeSubexpRef(mat[1] >> 3, 0, -(1 << 14) + 1, 1 << 14, 4);
+                    int32_t lim = 1 << 12;
+                    bw.writeSubexpRef(mat[2] >> 4, 1 << 12, -lim, lim + 1, 2);
+                    bw.writeSubexpRef(mat[3] >> 4, 0, -lim, lim + 1, 2);
+                    bw.writeSubexpRef(mat[0] >> 6, 0, -lim, lim + 1, 2);
+                    bw.writeSubexpRef(mat[1] >> 6, 0, -lim, lim + 1, 2);
                 } else { // AFFINE
-                    bw.writeSubexpRef(mat[2] >> 6, 1 << 10, -(1 << 10) + 1, 1 << 10, 4);
-                    bw.writeSubexpRef(mat[3] >> 6, 0, -(1 << 10) + 1, 1 << 10, 4);
-                    bw.writeSubexpRef(mat[4] >> 6, 0, -(1 << 10) + 1, 1 << 10, 4);
-                    bw.writeSubexpRef(mat[5] >> 6, 1 << 10, -(1 << 10) + 1, 1 << 10, 4);
-                    bw.writeSubexpRef(mat[0] >> 3, 0, -(1 << 14) + 1, 1 << 14, 4);
-                    bw.writeSubexpRef(mat[1] >> 3, 0, -(1 << 14) + 1, 1 << 14, 4);
+                    int32_t lim = 1 << 12;
+                    bw.writeSubexpRef(mat[2] >> 4, 1 << 12, -lim, lim + 1, 2);
+                    bw.writeSubexpRef(mat[3] >> 4, 0, -lim, lim + 1, 2);
+                    bw.writeSubexpRef(mat[4] >> 4, 0, -lim, lim + 1, 2);
+                    bw.writeSubexpRef(mat[5] >> 4, 1 << 12, -lim, lim + 1, 2);
+                    bw.writeSubexpRef(mat[0] >> 6, 0, -lim, lim + 1, 2);
+                    bw.writeSubexpRef(mat[1] >> 6, 0, -lim, lim + 1, 2);
                 }
             }
         }
@@ -749,11 +771,17 @@ bool AssembleAv1ObuFrame(
         }
     }
 
-    // byte_alignment() between uncompressed_header() and tile_group_obu()
+    // byte_alignment() at end of frame_obu() / uncompressed_header()
     bw.byteAlign();
 
+    // tile_group_obu() (§5.11.1): if num_tiles > 1, write tile_start_and_end_present_flag=0 + byte_alignment()
+    size_t totalTiles = size_t(actualTileCols) * size_t(actualTileRows);
+    if (totalTiles > 1) {
+        bw.writeBit(0); // tile_start_and_end_present_flag = 0 (all tiles in one group)
+        bw.byteAlign();
+    }
+
     // Append tile_group_obu() payload
-    size_t totalTiles = tCols * tRows;
     if (tiles && tileCount > 0) {
         size_t n = std::min(tileCount, totalTiles);
         for (size_t i = 0; i < n; ++i) {

@@ -711,6 +711,16 @@ namespace dxvk {
 
     if (!ok)
       return E_FAIL;
+    if (m_debugLog && m_framesSubmitted < 3) {
+      char dumpPath[128];
+      snprintf(dumpPath, sizeof(dumpPath), "C:\\lapis_vpu\\av1_synth_%llu.obu",
+               (unsigned long long)m_framesSubmitted);
+      FILE* fp = fopen(dumpPath, "wb");
+      if (fp) {
+        fwrite(m_annexBBuf.data(), 1, m_annexBBuf.size(), fp);
+        fclose(fp);
+      }
+    }
     return SubmitPacketToVpu(pImmCtx, view, m_annexBBuf, emitSeq, tileCount);
   }
 
