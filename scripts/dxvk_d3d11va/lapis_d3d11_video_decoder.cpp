@@ -865,12 +865,25 @@ namespace dxvk {
             if (dupCount > 1) { evictSlot = s; break; }
           }
         }
-        // 3. Fallback: oldest slot not in active frame_refs
+        // 3. Fallback: prefer the furthest-in-the-past slot (most negative order_hint
+        //    RelativeDist) not in active frame_refs so hierarchical B-frames never evict
+        //    closer/future pyramid refs before expired past frames.
         if (evictSlot < 0) {
+          int32_t bestDist = 0x7FFFFFFF;
           bestSeq = ~0ULL;
           for (int s = 0; s < 8; ++s) {
             if (inUse[s]) continue;
-            if (m_av1SlotSeq[s] < bestSeq) { evictSlot = s; bestSeq = m_av1SlotSeq[s]; }
+            int32_t dist = 0;
+            if (pp.order_hint_bits > 0) {
+              int32_t diff = int32_t(m_av1RefOrderHints[s]) - int32_t(pp.order_hint);
+              int32_t m = 1 << (pp.order_hint_bits - 1u);
+              dist = (diff & (m - 1)) - (diff & m);
+            }
+            if (evictSlot < 0 || dist < bestDist || (dist == bestDist && m_av1SlotSeq[s] < bestSeq)) {
+              evictSlot = s;
+              bestDist = dist;
+              bestSeq = m_av1SlotSeq[s];
+            }
           }
         }
         if (evictSlot < 0) evictSlot = 0;
