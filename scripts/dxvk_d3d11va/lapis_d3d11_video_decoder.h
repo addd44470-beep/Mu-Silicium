@@ -67,6 +67,10 @@ namespace dxvk {
       return dxvk::GetCommonTexture(m_resource.ptr());
     }
 
+    ID3D11Resource* GetResourcePtr() const {
+      return m_resource.ptr();
+    }
+
     UINT GetArraySlice() const {
       return m_desc.ViewDimension == D3D11_VDOV_DIMENSION_TEXTURE2D
         ? m_desc.Texture2D.ArraySlice
@@ -122,11 +126,23 @@ namespace dxvk {
     HRESULT EndFrame(
             D3D11ImmediateContext*          pImmCtx);
 
+    void SyncSlice(
+            D3D11ImmediateContext*          pImmCtx,
+            ID3D11Resource*                 pResource,
+            UINT                            slice);
+
   private:
 
     void OpenVpuSession();
     void CloseVpuSession();
-    void DrainFrames(D3D11ImmediateContext* pImmCtx, int maxPolls);
+    bool IsSlicePendingLocked(
+            ID3D11Resource*                 pResource,
+            UINT                            slice) const;
+    void DrainFrames(
+            D3D11ImmediateContext*          pImmCtx,
+            int                             maxPolls,
+            ID3D11Resource*                 waitRes = nullptr,
+            UINT                            waitSlice = 0);
     HRESULT SubmitPacketToVpu(
             D3D11ImmediateContext*          pImmCtx,
       const Com<D3D11VideoDecoderOutputView>& targetView,
@@ -195,5 +211,13 @@ namespace dxvk {
     bool     m_debugLog        = false;
 
   };
+
+  void LapisSyncVideoDecoderSlice(
+          D3D11ImmediateContext*          pImmCtx,
+          ID3D11Resource*                 pResource,
+          UINT                            slice);
+
+  template<typename T>
+  inline void LapisSyncVideoDecoderSlice(T*, ID3D11Resource*, UINT) { }
 
 }

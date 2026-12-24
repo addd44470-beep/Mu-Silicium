@@ -9,6 +9,9 @@ namespace dxvk {
 
   namespace {
 
+    static std::mutex g_decodersMutex;
+    static std::vector<D3D11VideoDecoder*> g_decoders;
+
     static bool IsLapisD3d11vaDebugEnabled() {
       char env[16] = { };
       if (GetEnvironmentVariableA("LAPIS_D3D11VA_DEBUG", env, sizeof(env)) > 0 && env[0] == '1')
@@ -224,10 +227,19 @@ namespace dxvk {
     m_frameIoBuf.resize(sizeof(LAPIS_VPU_FRAME_HDR) + size_t(strideAligned) * scanAligned * 3u / 2u + 4096u, 0);
 
     OpenVpuSession();
+
+    {
+      std::lock_guard<std::mutex> regLock(g_decodersMutex);
+      g_decoders.push_back(this);
+    }
   }
 
 
   D3D11VideoDecoder::~D3D11VideoDecoder() {
+    {
+      std::lock_guard<std::mutex> regLock(g_decodersMutex);
+      g_decoders.erase(std::remove(g_decoders.begin(), g_decoders.end(), this), g_decoders.end());
+    }
     std::lock_guard<std::mutex> lock(m_mutex);
     CloseVpuSession();
   }
@@ -547,9 +559,72 @@ namespace dxvk {
   }
 
 
-  void D3D11VideoDecoder::DrainFrames(D3D11ImmediateContext* pImmCtx, int maxPolls) {
+  bool D3D11VideoDecoder::IsSlicePendingLocked(
+          ID3D11Resource*                 pResource,
+          UINT                            slice) const {
+    for (const auto& kv : m_pendingViews) {
+      if (kv.second != nullptr
+       && kv.second->GetResourcePtr() == pResource
+       && kv.second->GetArraySlice() == slice) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+
+  void D3D11VideoDecoder::SyncSlice(
+          D3D11ImmediateContext*          pImmCtx,
+          ID3D11Resource*                 pResource,
+          UINT                            slice) {
+    if (!pImmCtx || !pResource)
+      return;
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_vpuHandle == INVALID_HANDLE_VALUE || !m_streamOn)
+      return;
+
+    // If the app is already reading back the held AV1 lookahead frame, flush it now.
+    if (m_vpuCodec == 7 && m_av1HasPending && m_av1Pending.view != nullptr
+     && m_av1Pending.view->GetResourcePtr() == pResource
+     && m_av1Pending.view->GetArraySlice() == slice) {
+      uint8_t rf = (m_av1Pending.pp.format.frame_type == 0) ? 0xFFu : 0x01u;
+      (void)FlushAv1Pending(pImmCtx, rf);
+    }
+
+    if (IsSlicePendingLocked(pResource, slice))
+      DrainFrames(pImmCtx, 200, pResource, slice);
+  }
+
+
+  void LapisSyncVideoDecoderSlice(
+          D3D11ImmediateContext*          pImmCtx,
+          ID3D11Resource*                 pResource,
+          UINT                            slice) {
+    if (!pImmCtx || !pResource)
+      return;
+
+    std::vector<Com<D3D11VideoDecoder>> active;
+    {
+      std::lock_guard<std::mutex> regLock(g_decodersMutex);
+      active.reserve(g_decoders.size());
+      for (D3D11VideoDecoder* dec : g_decoders) {
+        if (dec)
+          active.emplace_back(dec);
+      }
+    }
+    for (auto& dec : active)
+      dec->SyncSlice(pImmCtx, pResource, slice);
+  }
+
+
+  void D3D11VideoDecoder::DrainFrames(
+          D3D11ImmediateContext*          pImmCtx,
+          int                             maxPolls,
+          ID3D11Resource*                 waitRes,
+          UINT                            waitSlice) {
     int pollsLeft = maxPolls;
-    for (int iter = 0; iter < 16 + maxPolls; ++iter) {
+    for (int iter = 0; iter < 32 + maxPolls; ++iter) {
       LAPIS_VPU_SESSION_ID_REQ req = { m_sessionId };
       DWORD bytesRet = 0;
       BOOL ok = DeviceIoControl(
@@ -589,7 +664,12 @@ namespace dxvk {
             hdr.Width, hdr.Height, hdr.Stride, hdr.Scanlines, hdr.DataSize);
         }
 
-        pollsLeft = 0; // Got at least one frame; keep draining non-blockingly
+        if (waitRes != nullptr) {
+          if (!IsSlicePendingLocked(waitRes, waitSlice))
+            break; // Target slice has been uploaded
+        } else {
+          pollsLeft = 0; // Got at least one frame; keep draining non-blockingly
+        }
         continue;
       }
 
@@ -677,7 +757,7 @@ namespace dxvk {
         hdr.DataSize, sliceCount, emitParamSets ? 1 : 0);
     }
 
-    int waitPolls = (m_framesSubmitted == 1) ? 8
+    int waitPolls = (m_framesSubmitted == 1) ? 30
                   : (m_pendingViews.size() >= 6) ? 4
                   : 0;
     DrainFrames(pImmCtx, waitPolls);

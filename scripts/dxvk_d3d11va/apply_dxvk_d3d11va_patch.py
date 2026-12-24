@@ -442,6 +442,62 @@ def main() -> None:
     with open(vid_path, "w", encoding="utf-8") as f:
         f.write(vid)
     print("Patched src/d3d11/d3d11_video.cpp")
+
+    # 7. Patch src/dxvk/dxvk_memory.cpp (force dedicated allocation for NV12 Texture2DArray decoder pools)
+    mem_path = os.path.join(dxvk_src, "src", "dxvk", "dxvk_memory.cpp")
+    with open(mem_path, "r", encoding="utf-8") as f:
+        mem = f.read()
+    mem = replace_once(
+        mem,
+        "    // For shared resources, we always require a dedicated allocation\n"
+        "    if (next) {\n"
+        "      dedicatedRequirements.requiresDedicatedAllocation = VK_TRUE;\n"
+        "      dedicatedRequirements.prefersDedicatedAllocation = VK_TRUE;\n"
+        "    }\n",
+        "    // For shared resources, we always require a dedicated allocation\n"
+        "    if (next) {\n"
+        "      dedicatedRequirements.requiresDedicatedAllocation = VK_TRUE;\n"
+        "      dedicatedRequirements.prefersDedicatedAllocation = VK_TRUE;\n"
+        "    }\n\n"
+        "    // Force dedicated allocation for multi-plane NV12 image arrays (D3D11VA decoder pools)\n"
+        "    if (createInfo.format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM && createInfo.arrayLayers > 1) {\n"
+        "      dedicatedRequirements.requiresDedicatedAllocation = VK_TRUE;\n"
+        "      dedicatedRequirements.prefersDedicatedAllocation = VK_TRUE;\n"
+        "    }\n",
+        "dxvk_memory.cpp NV12 array dedicated allocation",
+    )
+    with open(mem_path, "w", encoding="utf-8") as f:
+        f.write(mem)
+    print("Patched src/dxvk/dxvk_memory.cpp")
+
+    # 8. Patch src/d3d11/d3d11_context.cpp (sync pending VPU slice before CopySubresourceRegion reads it)
+    ctx_path = os.path.join(d3d11_dir, "d3d11_context.cpp")
+    with open(ctx_path, "r", encoding="utf-8") as f:
+        ctx = f.read()
+    ctx = replace_once(
+        ctx,
+        '#include "d3d11_context.h"\n',
+        '#include "d3d11_context.h"\n#include "lapis_d3d11_video_decoder.h"\n',
+        "d3d11_context.cpp include",
+    )
+    ctx = replace_once(
+        ctx,
+        "      CopyImage(\n"
+        "        dstTexture, &dstLayers, dstOffset,\n"
+        "        srcTexture, &srcLayers, srcOffset,\n"
+        "        srcExtent);\n",
+        "      if (srcTexture->Desc()->BindFlags & D3D11_BIND_DECODER)\n"
+        "        LapisSyncVideoDecoderSlice(static_cast<ContextType*>(this), pSrcResource, srcLayers.baseArrayLayer);\n\n"
+        "      CopyImage(\n"
+        "        dstTexture, &dstLayers, dstOffset,\n"
+        "        srcTexture, &srcLayers, srcOffset,\n"
+        "        srcExtent);\n",
+        "d3d11_context.cpp CopySubresourceRegionBase sync",
+    )
+    with open(ctx_path, "w", encoding="utf-8") as f:
+        f.write(ctx)
+    print("Patched src/d3d11/d3d11_context.cpp")
+
     print("SUCCESS: DXVK D3D11VA patch applied cleanly.")
 
 
