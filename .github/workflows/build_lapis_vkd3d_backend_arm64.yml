@@ -1,0 +1,93 @@
+name: Build Lapis vkd3d-proton Zero-DXGI Backend ARM64
+
+on:
+  push:
+    paths:
+      - 'scripts/vkd3d_umd_backend/**'
+      - '.github/workflows/build_lapis_vkd3d_backend_arm64.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build glslang-tools mingw-w64-tools python3-pip xz-utils curl git
+          python3 -m pip install --break-system-packages --upgrade meson
+
+      - name: Install llvm-mingw (aarch64-w64-mingw32 UCRT)
+        run: |
+          TAG="20241217"
+          TAR="llvm-mingw-${TAG}-ucrt-ubuntu-20.04-x86_64.tar.xz"
+          curl -fSL -o "${TAR}" "https://github.com/mstorsjo/llvm-mingw/releases/download/${TAG}/${TAR}"
+          tar -xf "${TAR}" -C /opt
+          mv "/opt/llvm-mingw-${TAG}-ucrt-ubuntu-20.04-x86_64" /opt/llvm-mingw
+          echo "/opt/llvm-mingw/bin" >> "$GITHUB_PATH"
+
+      - name: Clone vkd3d-proton v2.14.1 & patch lapis_vkd3d_backend
+        run: |
+          git clone --depth 1 --branch v2.14.1 --recursive https://github.com/HansKristian-Work/vkd3d-proton.git vkd3d-src
+          python3 scripts/vkd3d_umd_backend/apply_vkd3d_backend_patch.py vkd3d-src
+          WIDL_BIN=$(which aarch64-w64-mingw32-widl || which widl)
+          echo "Using widl: ${WIDL_BIN}"
+          cat << EOF > cross-vkd3d-arm64.txt
+          [binaries]
+          c = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-clang'
+          cpp = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-clang++'
+          ar = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-ar'
+          strip = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-strip'
+          windres = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-windres'
+          widl = '${WIDL_BIN}'
+
+          [built-in options]
+          c_args = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00']
+          cpp_args = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00']
+          c_link_args = ['-static']
+          cpp_link_args = ['-static']
+
+          [host_machine]
+          system = 'windows'
+          cpu_family = 'aarch64'
+          cpu = 'aarch64'
+          endian = 'little'
+          EOF
+
+      - name: Configure & Build lapis_vkd3d_backend.dll + test_vkd3d_backend.exe
+        run: |
+          meson setup build-vkd3d vkd3d-src \
+            --cross-file cross-vkd3d-arm64.txt \
+            --buildtype=release \
+            --strip \
+            -Denable_tests=false
+          ninja -C build-vkd3d libs/d3d12core/lapis_vkd3d_backend.dll
+          mkdir -p out-vkd3d-backend
+          cp -v build-vkd3d/libs/d3d12core/lapis_vkd3d_backend.dll out-vkd3d-backend/
+
+          /opt/llvm-mingw/bin/aarch64-w64-mingw32-clang++ -O2 -std=c++17 -static \
+            -Iscripts/vkd3d_umd_backend \
+            scripts/vkd3d_umd_backend/test_vkd3d_backend.cpp \
+            -o out-vkd3d-backend/test_vkd3d_backend.exe
+
+      - name: Verify ZERO dxgi.dll / d3d12.dll imports
+        run: |
+          echo "=== Imports of lapis_vkd3d_backend.dll ==="
+          /opt/llvm-mingw/bin/llvm-objdump -p out-vkd3d-backend/lapis_vkd3d_backend.dll | grep -E "DLL Name:" || true
+          if /opt/llvm-mingw/bin/llvm-objdump -p out-vkd3d-backend/lapis_vkd3d_backend.dll | grep -iE "DLL Name: (dxgi|d3d12|d3d12core)\.dll"; then
+            echo "ERROR: Forbidden static import detected!"
+            exit 1
+          fi
+          echo "=== Exports count ==="
+          /opt/llvm-mingw/bin/llvm-objdump -p out-vkd3d-backend/lapis_vkd3d_backend.dll | grep -c "LapisVkd3d_" || true
+          ls -lh out-vkd3d-backend/
+
+      - name: Upload lapis-vkd3d-backend-arm64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lapis-vkd3d-backend-arm64
+          path: out-vkd3d-backend/
