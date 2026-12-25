@@ -70,6 +70,8 @@ jobs:
           $srcs = @(
             "lapis_umd11_adapter.cpp",
             "lapis_umd11_resource.cpp",
+            "lapis_umd11_3d.cpp",
+            "lapis_umd11_dxvk_wrap.cpp",
             "lapis_umd11_video.cpp",
             "lapis_umd11_vpu.cpp",
             "lapis_umd11_vk.cpp",
