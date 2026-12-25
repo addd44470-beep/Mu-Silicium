@@ -84,6 +84,7 @@ jobs:
 
           & $dumpbin /headers out_umd12\lapis_umd12.dll | Select-String -Pattern "machine"
           & $dumpbin /exports out_umd12\lapis_umd12.dll
+          Copy-Item "$incWdkUm\d3d12umddi.h" "out_umd12\d3d12umddi.h" -Force
           Get-ChildItem out_umd12
 
       - name: Upload Lapis UMD12 ARM64 artifact
