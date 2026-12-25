@@ -9,14 +9,11 @@
 #include <windows.h>
 #include <initguid.h>
 #include <dxgi1_4.h>
-#include <d3d12.h>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
 
-extern "C" {
 #include "vkd3d.h"
-}
 #include "lapis_vkd3d_backend.h"
 
 namespace {
