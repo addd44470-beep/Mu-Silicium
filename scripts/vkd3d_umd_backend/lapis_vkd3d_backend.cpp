@@ -8,7 +8,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <initguid.h>
-#include <dxgi1_4.h>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -22,84 +21,12 @@ static std::mutex g_initMutex;
 static struct vkd3d_instance *g_vkd3dInstance = nullptr;
 static char g_adapterDesc[128] = "Lenovo TB520FU Adreno 750";
 
-class LapisDummyAdapter final : public IDXGIAdapter1 {
-public:
-    LapisDummyAdapter() {
-        std::memset(&m_desc, 0, sizeof(m_desc));
-        wcscpy_s(m_desc.Description, L"Lenovo TB520FU Adreno 750");
-        m_desc.VendorId = 0x5143u;
-        m_desc.DeviceId = 0x0750u;
-        m_desc.DedicatedVideoMemory = 4ull * 1024ull * 1024ull * 1024ull;
-        m_desc.SharedSystemMemory   = 4ull * 1024ull * 1024ull * 1024ull;
-        m_desc.AdapterLuid.LowPart  = 0x0750u;
-        m_desc.AdapterLuid.HighPart = 0;
-    }
-
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
-        if (!ppv) return E_POINTER;
-        *ppv = nullptr;
-        if (IsEqualGUID(riid, IID_IUnknown) ||
-            IsEqualGUID(riid, IID_IDXGIObject) ||
-            IsEqualGUID(riid, IID_IDXGIAdapter) ||
-            IsEqualGUID(riid, IID_IDXGIAdapter1)) {
-            *ppv = static_cast<IDXGIAdapter1 *>(this);
-            AddRef();
-            return S_OK;
-        }
-        return E_NOINTERFACE;
-    }
-
-    ULONG STDMETHODCALLTYPE AddRef() override  { return 1; }
-    ULONG STDMETHODCALLTYPE Release() override { return 1; }
-
-    HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, UINT, const void *) override { return E_NOTIMPL; }
-    HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID, const IUnknown *) override { return E_NOTIMPL; }
-    HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, UINT *, void *) override { return E_NOTIMPL; }
-    HRESULT STDMETHODCALLTYPE GetParent(REFIID, void **ppParent) override {
-        if (ppParent) *ppParent = nullptr;
-        return E_NOINTERFACE;
-    }
-
-    HRESULT STDMETHODCALLTYPE EnumOutputs(UINT, IDXGIOutput **ppOutput) override {
-        if (ppOutput) *ppOutput = nullptr;
-        return DXGI_ERROR_NOT_FOUND;
-    }
-
-    HRESULT STDMETHODCALLTYPE GetDesc(DXGI_ADAPTER_DESC *pDesc) override {
-        if (!pDesc) return E_INVALIDARG;
-        std::memcpy(pDesc, &m_desc, sizeof(*pDesc));
-        return S_OK;
-    }
-
-    HRESULT STDMETHODCALLTYPE CheckInterfaceSupport(REFGUID, LARGE_INTEGER *pUMDVersion) override {
-        if (pUMDVersion) pUMDVersion->QuadPart = 0;
-        return S_OK;
-    }
-
-    HRESULT STDMETHODCALLTYPE GetDesc1(DXGI_ADAPTER_DESC1 *pDesc) override {
-        if (!pDesc) return E_INVALIDARG;
-        *pDesc = m_desc;
-        return S_OK;
-    }
-
-private:
-    DXGI_ADAPTER_DESC1 m_desc;
-};
-
-static LapisDummyAdapter g_dummyAdapter;
-
 static HRESULT EnsureInstanceLocked()
 {
     if (g_vkd3dInstance) return S_OK;
 
     struct vkd3d_instance_create_info info;
     std::memset(&info, 0, sizeof(info));
-    info.type = VKD3D_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
-    info.pfn_signal_event = [](HANDLE ev) -> HRESULT {
-        return SetEvent(ev) ? S_OK : HRESULT_FROM_WIN32(GetLastError());
-    };
-    info.wchar_size = sizeof(wchar_t);
-
     return vkd3d_create_instance(&info, &g_vkd3dInstance);
 }
 
@@ -140,10 +67,9 @@ HRESULT LapisVkd3d_CreateDevice(LapisVkd3dDevice **outDev)
 
     struct vkd3d_device_create_info devInfo;
     std::memset(&devInfo, 0, sizeof(devInfo));
-    devInfo.type = VKD3D_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     devInfo.minimum_feature_level = D3D_FEATURE_LEVEL_12_0;
     devInfo.instance = g_vkd3dInstance;
-    devInfo.parent = static_cast<IUnknown *>(&g_dummyAdapter);
+    devInfo.parent = nullptr;
 
     ID3D12Device *dev = nullptr;
     hr = vkd3d_create_device(&devInfo, IID_ID3D12Device, reinterpret_cast<void **>(&dev));
