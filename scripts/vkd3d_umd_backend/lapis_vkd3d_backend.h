@@ -106,6 +106,12 @@ void LapisVkd3d_CmdSetGraphicsRoot32BitConstants(LapisVkd3dCmdList *list, uint32
 void LapisVkd3d_CmdSetComputeRoot32BitConstants(LapisVkd3dCmdList *list, uint32_t paramIdx, uint32_t num32BitVals, const void *srcData, uint32_t destOffset);
 void LapisVkd3d_CmdSetGraphicsRootCBV(LapisVkd3dCmdList *list, uint32_t paramIdx, uint64_t gpuVA);
 void LapisVkd3d_CmdSetComputeRootCBV(LapisVkd3dCmdList *list, uint32_t paramIdx, uint64_t gpuVA);
+void LapisVkd3d_CmdSetGraphicsRootSRV(LapisVkd3dCmdList *list, uint32_t paramIdx, uint64_t gpuVA);
+void LapisVkd3d_CmdSetComputeRootSRV(LapisVkd3dCmdList *list, uint32_t paramIdx, uint64_t gpuVA);
+void LapisVkd3d_CmdSetGraphicsRootUAV(LapisVkd3dCmdList *list, uint32_t paramIdx, uint64_t gpuVA);
+void LapisVkd3d_CmdSetComputeRootUAV(LapisVkd3dCmdList *list, uint32_t paramIdx, uint64_t gpuVA);
+void LapisVkd3d_CmdOMSetBlendFactor(LapisVkd3dCmdList *list, const float factor[4]);
+void LapisVkd3d_CmdOMSetStencilRef(LapisVkd3dCmdList *list, uint32_t stencilRef);
 void LapisVkd3d_CmdDrawInstanced(LapisVkd3dCmdList *list, uint32_t vertCount, uint32_t instCount, uint32_t startVert, uint32_t startInst);
 void LapisVkd3d_CmdDrawIndexedInstanced(LapisVkd3dCmdList *list, uint32_t idxCount, uint32_t instCount, uint32_t startIdx, int32_t baseVert, uint32_t startInst);
 void LapisVkd3d_CmdDispatch(LapisVkd3dCmdList *list, uint32_t x, uint32_t y, uint32_t z);

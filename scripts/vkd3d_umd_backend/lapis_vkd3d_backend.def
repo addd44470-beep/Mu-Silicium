@@ -64,6 +64,12 @@ EXPORTS
     LapisVkd3d_CmdSetComputeRoot32BitConstants
     LapisVkd3d_CmdSetGraphicsRootCBV
     LapisVkd3d_CmdSetComputeRootCBV
+    LapisVkd3d_CmdSetGraphicsRootSRV
+    LapisVkd3d_CmdSetComputeRootSRV
+    LapisVkd3d_CmdSetGraphicsRootUAV
+    LapisVkd3d_CmdSetComputeRootUAV
+    LapisVkd3d_CmdOMSetBlendFactor
+    LapisVkd3d_CmdOMSetStencilRef
     LapisVkd3d_CmdDrawInstanced
     LapisVkd3d_CmdDrawIndexedInstanced
     LapisVkd3d_CmdDispatch

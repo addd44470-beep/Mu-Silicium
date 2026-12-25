@@ -520,6 +520,36 @@ void LapisVkd3d_CmdSetComputeRootCBV(LapisVkd3dCmdList *list, uint32_t paramIdx,
     if (list) AsCL(list)->SetComputeRootConstantBufferView(paramIdx, gpuVA);
 }
 
+void LapisVkd3d_CmdSetGraphicsRootSRV(LapisVkd3dCmdList *list, uint32_t paramIdx, uint64_t gpuVA)
+{
+    if (list) AsCL(list)->SetGraphicsRootShaderResourceView(paramIdx, gpuVA);
+}
+
+void LapisVkd3d_CmdSetComputeRootSRV(LapisVkd3dCmdList *list, uint32_t paramIdx, uint64_t gpuVA)
+{
+    if (list) AsCL(list)->SetComputeRootShaderResourceView(paramIdx, gpuVA);
+}
+
+void LapisVkd3d_CmdSetGraphicsRootUAV(LapisVkd3dCmdList *list, uint32_t paramIdx, uint64_t gpuVA)
+{
+    if (list) AsCL(list)->SetGraphicsRootUnorderedAccessView(paramIdx, gpuVA);
+}
+
+void LapisVkd3d_CmdSetComputeRootUAV(LapisVkd3dCmdList *list, uint32_t paramIdx, uint64_t gpuVA)
+{
+    if (list) AsCL(list)->SetComputeRootUnorderedAccessView(paramIdx, gpuVA);
+}
+
+void LapisVkd3d_CmdOMSetBlendFactor(LapisVkd3dCmdList *list, const float factor[4])
+{
+    if (list) AsCL(list)->OMSetBlendFactor(factor);
+}
+
+void LapisVkd3d_CmdOMSetStencilRef(LapisVkd3dCmdList *list, uint32_t stencilRef)
+{
+    if (list) AsCL(list)->OMSetStencilRef(stencilRef);
+}
+
 void LapisVkd3d_CmdDrawInstanced(LapisVkd3dCmdList *list, uint32_t vertCount, uint32_t instCount, uint32_t startVert, uint32_t startInst)
 {
     if (list) AsCL(list)->DrawInstanced(vertCount, instCount, startVert, startInst);
