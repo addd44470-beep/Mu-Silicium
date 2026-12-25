@@ -1,0 +1,7 @@
+LIBRARY lapis_dxvk_backend.dll
+EXPORTS
+    LapisDxvkCreateDevice
+    LapisDxvkWrapShader
+    LapisDxvkBuildDummyInputLayoutVs
+    LapisDxvkFreeBlob
+    LapisDxvkGetAdapterName

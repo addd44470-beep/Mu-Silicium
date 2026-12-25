@@ -1,0 +1,101 @@
+name: Build DXVK UMD Backend ARM64 (TB520FU lapis_dxvk_backend.dll)
+
+on:
+  push:
+    paths:
+      - '.github/workflows/build_dxvk_umd_backend_arm64.yml'
+      - 'scripts/dxvk_umd_backend/**'
+  workflow_dispatch:
+
+jobs:
+  build-dxvk-umd-backend-arm64:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build glslang-tools python3-pip xz-utils curl git
+          python3 -m pip install --break-system-packages --upgrade meson
+
+      - name: Install llvm-mingw (aarch64-w64-mingw32 UCRT)
+        run: |
+          TAG="20241217"
+          TAR="llvm-mingw-${TAG}-ucrt-ubuntu-20.04-x86_64.tar.xz"
+          curl -fSL -o "${TAR}" "https://github.com/mstorsjo/llvm-mingw/releases/download/${TAG}/${TAR}"
+          tar -xf "${TAR}" -C /opt
+          mv "/opt/llvm-mingw-${TAG}-ucrt-ubuntu-20.04-x86_64" /opt/llvm-mingw
+          echo "/opt/llvm-mingw/bin" >> "$GITHUB_PATH"
+
+      - name: Clone DXVK v2.5.3 and apply Lapis UMD backend patch
+        run: |
+          git clone --depth 1 --branch v2.5.3 --recursive https://github.com/doitsujin/dxvk.git dxvk-src
+          python3 scripts/dxvk_umd_backend/apply_dxvk_backend_patch.py dxvk-src
+          cat << EOF > cross-dxvk-arm64.txt
+          [binaries]
+          c = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-clang'
+          cpp = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-clang++'
+          ar = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-ar'
+          strip = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-strip'
+          windres = '/opt/llvm-mingw/bin/aarch64-w64-mingw32-windres'
+
+          [built-in options]
+          c_args = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00']
+          cpp_args = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00']
+          c_link_args = ['-static']
+          cpp_link_args = ['-static']
+
+          [host_machine]
+          system = 'windows'
+          cpu_family = 'aarch64'
+          cpu = 'aarch64'
+          endian = 'little'
+          EOF
+
+      - name: Configure & Build lapis_dxvk_backend.dll (ARM64, zero dxgi/d3d11 imports)
+        run: |
+          meson setup build-dxvk dxvk-src \
+            --cross-file cross-dxvk-arm64.txt \
+            --buildtype=release \
+            --strip \
+            -Denable_d3d8=false \
+            -Denable_d3d9=false \
+            -Denable_d3d10=false \
+            -Denable_d3d11=true \
+            -Denable_dxgi=false
+          ninja -k 10 -C build-dxvk
+
+      - name: Build standalone test_native_d3d11_3d.exe (ARM64)
+        run: |
+          /opt/llvm-mingw/bin/aarch64-w64-mingw32-clang++ -O2 -std=c++17 -static \
+            -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 \
+            scripts/dxvk_umd_backend/test_native_d3d11_3d.cpp \
+            -o test_native_d3d11_3d.exe \
+            -ld3d11 -ldxgi -lole32 -luuid
+
+      - name: Stage & verify zero dxgi/d3d11 imports
+        run: |
+          mkdir -p out-dxvk-backend
+          cp -v build-dxvk/src/d3d11/lapis_dxvk_backend.dll out-dxvk-backend/
+          cp -v test_native_d3d11_3d.exe out-dxvk-backend/
+          echo "=== Imports of lapis_dxvk_backend.dll ==="
+          /opt/llvm-mingw/bin/llvm-objdump -p out-dxvk-backend/lapis_dxvk_backend.dll | grep "DLL Name:" | tee imports.txt
+          if grep -iqE "dxgi\.dll|d3d11\.dll" imports.txt; then
+            echo "ERROR: lapis_dxvk_backend.dll must NOT import dxgi.dll or d3d11.dll!"
+            exit 1
+          fi
+          echo "=== Exports of lapis_dxvk_backend.dll ==="
+          /opt/llvm-mingw/bin/llvm-objdump -p out-dxvk-backend/lapis_dxvk_backend.dll | grep -A 30 "Export Table:" | tee exports.txt
+          for sym in LapisDxvkCreateDevice LapisDxvkWrapShader LapisDxvkBuildDummyInputLayoutVs LapisDxvkFreeBlob LapisDxvkGetAdapterName; do
+            grep -q "$sym" exports.txt || { echo "ERROR: missing export $sym"; exit 1; }
+          done
+          ls -lh out-dxvk-backend/
+
+      - name: Upload DXVK UMD Backend ARM64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dxvk-umd-backend-arm64
+          path: out-dxvk-backend/
