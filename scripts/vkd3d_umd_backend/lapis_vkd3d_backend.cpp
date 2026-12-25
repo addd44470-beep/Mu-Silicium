@@ -18,6 +18,7 @@
 namespace {
 
 static std::mutex g_initMutex;
+static HMODULE g_vkLoader = nullptr;
 static struct vkd3d_instance *g_vkd3dInstance = nullptr;
 static char g_adapterDesc[128] = "Lenovo TB520FU Adreno 750";
 
@@ -25,8 +26,18 @@ static HRESULT EnsureInstanceLocked()
 {
     if (g_vkd3dInstance) return S_OK;
 
+    if (!g_vkLoader) {
+        g_vkLoader = LoadLibraryA("vulkan-1.dll");
+        if (!g_vkLoader) g_vkLoader = LoadLibraryA("C:\\Windows\\System32\\vulkan-1.dll");
+        if (!g_vkLoader) return HRESULT_FROM_WIN32(GetLastError());
+    }
+    auto pfnGipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
+        GetProcAddress(g_vkLoader, "vkGetInstanceProcAddr"));
+    if (!pfnGipa) return E_FAIL;
+
     struct vkd3d_instance_create_info info;
     std::memset(&info, 0, sizeof(info));
+    info.pfn_vkGetInstanceProcAddr = pfnGipa;
     return vkd3d_create_instance(&info, &g_vkd3dInstance);
 }
 
