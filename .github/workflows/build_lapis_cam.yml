@@ -97,13 +97,14 @@ jobs:
             }
           }
           if (Test-Path avcam_src\LapisCamGpuIsp.cpp) {
-            $libUm   = (Get-ChildItem "$sdkPkg\c\Lib" -Recurse -Filter "d3d11.lib" | Where-Object { $_.FullName -match "arm64" } | Select-Object -First 1).DirectoryName
-            $libUcrt = (Get-ChildItem "$sdkPkg\c\Lib" -Recurse -Filter "ucrt.lib"  | Where-Object { $_.FullName -match "arm64" } | Select-Object -First 1).DirectoryName
-            $incUcrt = (Get-ChildItem "$sdkPkg\c\Include" -Recurse -Filter "stdio.h" | Select-Object -First 1).DirectoryName
+            $kitRoot = "${env:ProgramFiles(x86)}\Windows Kits\10"
+            $kitVer  = (Get-ChildItem "$kitRoot\Include" -Directory | Sort-Object Name -Descending | Select-Object -First 1).Name
+            $kitInc  = "$kitRoot\Include\$kitVer"
+            $kitLib  = "$kitRoot\Lib\$kitVer"
             & $cl /nologo /O2 /EHsc /MT /W3 /D "_ARM64_" /D "ARM64" /D "UNICODE" /D "_UNICODE" `
-              /I "$incUcrt" /I "$incShared" /I "$incUm" /I "$vcTools\include" /I "avcam_src" `
+              /I "$kitInc\ucrt" /I "$kitInc\shared" /I "$kitInc\um" /I "$vcTools\include" /I "avcam_src" `
               avcam_src\LapisCamGpuIsp.cpp /Fe:"out_avcam\LapisCamGpuIsp.exe" `
-              /link /MACHINE:ARM64 /LIBPATH:"$libUm" /LIBPATH:"$libUcrt" /LIBPATH:"$vcArmLib" d3d11.lib d3dcompiler.lib advapi32.lib
+              /link /MACHINE:ARM64 /LIBPATH:"$kitLib\um\arm64" /LIBPATH:"$kitLib\ucrt\arm64" /LIBPATH:"$vcArmLib" d3d11.lib d3dcompiler.lib advapi32.lib
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           Get-ChildItem out_avcam
