@@ -35,6 +35,9 @@ jobs:
         run: |
           git clone --depth 1 --branch v2.5.3 --recursive https://github.com/doitsujin/dxvk.git dxvk-src
           python3 scripts/dxvk_umd_backend/apply_dxvk_backend_patch.py dxvk-src
+          # Clang 21 / libc++ 21 compatibility fixes for DXVK v2.5.3
+          python3 -c "p='dxvk-src/src/util/config/config.cpp'; s=open(p).read(); s='#include <algorithm>\n'+s; open(p,'w').write(s)"
+          python3 -c "p='dxvk-src/src/dxvk/dxvk_pipemanager.cpp'; s=open(p).read(); s=s.replace('std::tuple(),', 'std::forward_as_tuple(key),'); open(p,'w').write(s)"
           cat << EOF > cross-dxvk-arm64ec.txt
           [binaries]
           c = '/opt/llvm-mingw/bin/arm64ec-w64-mingw32-clang'
