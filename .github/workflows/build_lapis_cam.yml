@@ -96,6 +96,16 @@ jobs:
               & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint out_avcam\LapisCam.cat
             }
           }
+          if (Test-Path avcam_src\LapisCamGpuIsp.cpp) {
+            $libUm   = (Get-ChildItem "$sdkPkg\c\Lib" -Recurse -Filter "d3d11.lib" | Where-Object { $_.FullName -match "arm64" } | Select-Object -First 1).DirectoryName
+            $libUcrt = (Get-ChildItem "$sdkPkg\c\Lib" -Recurse -Filter "ucrt.lib"  | Where-Object { $_.FullName -match "arm64" } | Select-Object -First 1).DirectoryName
+            $incUcrt = (Get-ChildItem "$sdkPkg\c\Include" -Recurse -Filter "stdio.h" | Select-Object -First 1).DirectoryName
+            & $cl /nologo /O2 /EHsc /MT /W3 /D "_ARM64_" /D "ARM64" /D "UNICODE" /D "_UNICODE" `
+              /I "$incUcrt" /I "$incShared" /I "$incUm" /I "$vcTools\include" /I "avcam_src" `
+              avcam_src\LapisCamGpuIsp.cpp /Fe:"out_avcam\LapisCamGpuIsp.exe" `
+              /link /MACHINE:ARM64 /LIBPATH:"$libUm" /LIBPATH:"$libUcrt" /LIBPATH:"$vcArmLib" d3d11.lib d3dcompiler.lib advapi32.lib
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           Get-ChildItem out_avcam
 
       - name: Upload LapisCam AVStream ARM64 artifact
