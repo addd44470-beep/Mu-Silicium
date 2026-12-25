@@ -116,11 +116,15 @@ jobs:
           }
 
           # Link ARM64X hybrid DLL
-          $libUcrtArm = (Get-ChildItem "$sdkArmPkg\c\Lib" -Recurse -Filter "libucrt.lib" | Where-Object { $_.FullName -match "\\arm64\\" } | Select-Object -First 1).DirectoryName
-          $libUmArm   = (Get-ChildItem "$sdkArmPkg\c\Lib" -Recurse -Filter "kernel32.lib" | Where-Object { $_.FullName -match "\\arm64\\" } | Select-Object -First 1).DirectoryName
-          $libUcrtX64 = (Get-ChildItem "$sdkX64Pkg\c\Lib" -Recurse -Filter "libucrt.lib" | Where-Object { $_.FullName -match "\\x64\\" } | Select-Object -First 1).DirectoryName
-          $libUmX64   = (Get-ChildItem "$sdkX64Pkg\c\Lib" -Recurse -Filter "kernel32.lib" | Where-Object { $_.FullName -match "\\x64\\" } | Select-Object -First 1).DirectoryName
-          $armXLibDirs = @("$vcTools\lib\arm64", "$vcTools\lib\arm64ec", $libUcrtArm, $libUmArm, $libUcrtX64, $libUmX64) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
+          $winKitsLib = "C:\Program Files (x86)\Windows Kits\10\Lib"
+          $libRootsArmX = @("$sdkArmPkg\c\Lib", "$sdkX64Pkg\c\Lib", "$sdkPkg\c\Lib", $winKitsLib) | Where-Object { Test-Path $_ }
+          $libUcrtArm = (Get-ChildItem $libRootsArmX -Recurse -Filter "libucrt.lib" -EA SilentlyContinue | Where-Object { $_.FullName -match "\\arm64\\" } | Sort-Object FullName -Descending | Select-Object -First 1).DirectoryName
+          $libUmArm   = (Get-ChildItem $libRootsArmX -Recurse -Filter "kernel32.lib" -EA SilentlyContinue | Where-Object { $_.FullName -match "\\arm64\\" } | Sort-Object FullName -Descending | Select-Object -First 1).DirectoryName
+          $libUcrtX64 = (Get-ChildItem $libRootsArmX -Recurse -Filter "libucrt.lib" -EA SilentlyContinue | Where-Object { $_.FullName -match "\\x64\\" } | Sort-Object FullName -Descending | Select-Object -First 1).DirectoryName
+          $libUmX64   = (Get-ChildItem $libRootsArmX -Recurse -Filter "kernel32.lib" -EA SilentlyContinue | Where-Object { $_.FullName -match "\\x64\\" } | Sort-Object FullName -Descending | Select-Object -First 1).DirectoryName
+          $libUcrtEc  = (Get-ChildItem $libRootsArmX -Recurse -Filter "libucrt.lib" -EA SilentlyContinue | Where-Object { $_.FullName -match "\\arm64ec\\" } | Sort-Object FullName -Descending | Select-Object -First 1).DirectoryName
+          $libUmEc    = (Get-ChildItem $libRootsArmX -Recurse -Filter "kernel32.lib" -EA SilentlyContinue | Where-Object { $_.FullName -match "\\arm64ec\\" } | Sort-Object FullName -Descending | Select-Object -First 1).DirectoryName
+          $armXLibDirs = @("$vcTools\lib\arm64", "$vcTools\lib\arm64ec", $libUcrtArm, $libUmArm, $libUcrtEc, $libUmEc, $libUcrtX64, $libUmX64) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
           $armXLibFlags = @()
           foreach ($d in $armXLibDirs) { $armXLibFlags += "/LIBPATH:$d" }
           Write-Host ("ARM64X_LIB=" + ($armXLibDirs -join ";"))
@@ -134,8 +138,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "ARM64X link failed" }
 
           # Link x86 DLL
-          $libUcrtX86 = (Get-ChildItem "$sdkX86Pkg\c\Lib" -Recurse -Filter "libucrt.lib" | Where-Object { $_.FullName -match "\\x86\\" } | Select-Object -First 1).DirectoryName
-          $libUmX86   = (Get-ChildItem "$sdkX86Pkg\c\Lib" -Recurse -Filter "kernel32.lib" | Where-Object { $_.FullName -match "\\x86\\" } | Select-Object -First 1).DirectoryName
+          $libRootsX86 = @("$sdkX86Pkg\c\Lib", "$sdkPkg\c\Lib", $winKitsLib) | Where-Object { Test-Path $_ }
+          $libUcrtX86 = (Get-ChildItem $libRootsX86 -Recurse -Filter "libucrt.lib" -EA SilentlyContinue | Where-Object { $_.FullName -match "\\x86\\" } | Sort-Object FullName -Descending | Select-Object -First 1).DirectoryName
+          $libUmX86   = (Get-ChildItem $libRootsX86 -Recurse -Filter "kernel32.lib" -EA SilentlyContinue | Where-Object { $_.FullName -match "\\x86\\" } | Sort-Object FullName -Descending | Select-Object -First 1).DirectoryName
           $x86LibDirs = @("$vcTools\lib\x86", $libUcrtX86, $libUmX86) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
           $x86LibFlags = @()
           foreach ($d in $x86LibDirs) { $x86LibFlags += "/LIBPATH:$d" }
