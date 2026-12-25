@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include "lapis_vkd3d_backend.h"
 
 typedef HRESULT (*PFN_CreateDevice)(LapisVkd3dDevice **);
