@@ -1,0 +1,93 @@
+name: Build Lapis UMD12 ARM64 (Phase 1.0 D3D12 Probe)
+
+on:
+  push:
+    paths:
+      - 'lapis_umd12_arm64.zip'
+      - '.github/workflows/build_lapis_umd12_arm64.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract lapis_umd12_arm64.zip
+        shell: powershell
+        run: |
+          Expand-Archive -Path lapis_umd12_arm64.zip -DestinationPath umd12_src -Force
+          Get-ChildItem umd12_src
+
+      - name: Install WDK & SDK ARM64 NuGet packages
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force -Path wdk_pkgs | Out-Null
+          nuget install Microsoft.Windows.SDK.CPP -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+          nuget install Microsoft.Windows.SDK.CPP.arm64 -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+          nuget install Microsoft.Windows.WDK.ARM64 -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+
+      - name: Build lapis_umd12.dll & test_native_d3d12.exe (ARM64)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (-not $vsPath) { throw "MSVC ARM64 tools not found" }
+          $vcTools = (Get-ChildItem "$vsPath\VC\Tools\MSVC" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $cl      = "$vcTools\bin\Hostx64\arm64\cl.exe"
+          $link    = "$vcTools\bin\Hostx64\arm64\link.exe"
+          $dumpbin = "$vcTools\bin\Hostx64\arm64\dumpbin.exe"
+
+          $sdkPkg    = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.SDK.CPP.10.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $sdkArmPkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.SDK.CPP.arm64.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $wdkPkg    = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.WDK.ARM64.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+
+          $incUcrt   = (Get-ChildItem "$sdkPkg\c\Include" -Recurse -Filter "stdio.h" | Select-Object -First 1).DirectoryName
+          $incUm     = (Get-ChildItem "$sdkPkg\c\Include" -Recurse -Filter "windows.h" | Select-Object -First 1).DirectoryName
+          $incShared = (Get-ChildItem "$sdkPkg\c\Include" -Recurse -Filter "winapifamily.h" | Select-Object -First 1).DirectoryName
+          $incWdkUm  = (Get-ChildItem "$wdkPkg\c\Include" -Recurse -Filter "d3d12umddi.h" -EA SilentlyContinue | Select-Object -First 1).DirectoryName
+          $incWdkSh  = (Get-ChildItem "$wdkPkg\c\Include","$sdkPkg\c\Include" -Recurse -Filter "d3dkmthk.h" -EA SilentlyContinue | Select-Object -First 1).DirectoryName
+          $incWdkKm  = (Get-ChildItem "$wdkPkg\c\Include" -Recurse -Filter "d3dkmddi.h" -EA SilentlyContinue | Select-Object -First 1).DirectoryName
+
+          $libUcrt   = (Get-ChildItem "$sdkArmPkg\c\Lib","$sdkPkg\c\Lib","C:\Program Files (x86)\Windows Kits\10\Lib" -Recurse -Filter "libucrt.lib" -EA SilentlyContinue | Where-Object { $_.FullName -match "\\arm64\\" } | Sort-Object FullName -Descending | Select-Object -First 1).DirectoryName
+          $libUm     = (Get-ChildItem "$sdkArmPkg\c\Lib","$sdkPkg\c\Lib","C:\Program Files (x86)\Windows Kits\10\Lib" -Recurse -Filter "kernel32.lib" -EA SilentlyContinue | Where-Object { $_.FullName -match "\\arm64\\" } | Sort-Object FullName -Descending | Select-Object -First 1).DirectoryName
+          $libDirs   = @("$vcTools\lib\arm64", $libUcrt, $libUm) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
+          $libFlags  = @()
+          foreach ($d in $libDirs) { $libFlags += "/LIBPATH:$d" }
+
+          $incDirs  = @("umd12_src", $incWdkUm, $incWdkSh, $incWdkKm, $incUm, $incShared, $incUcrt, "$vcTools\include") | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
+          $incFlags = @()
+          foreach ($d in $incDirs) { $incFlags += "/I"; $incFlags += $d }
+
+          New-Item -ItemType Directory -Force -Path out_umd12 | Out-Null
+
+          & $cl /nologo /c /O2 /MT /std:c++17 /W3 /wd4100 /wd4201 /wd4214 `
+            /D "_ARM64_" /D "ARM64" /D "_WIN64" /D "WINVER=0x0A00" /D "_WIN32_WINNT=0x0A00" /D "NTDDI_VERSION=0x0A000010" `
+            @incFlags /Fo"out_umd12\lapis_umd12.obj" "umd12_src\lapis_umd12.cpp"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & $link /nologo /DLL /MACHINE:ARM64 /OPT:REF /OPT:ICF `
+            /DEF:"umd12_src\lapis_umd12.def" `
+            @libFlags /OUT:"out_umd12\lapis_umd12.dll" "out_umd12\lapis_umd12.obj" `
+            kernel32.lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & $cl /nologo /O2 /MT /std:c++17 /W3 `
+            /D "_ARM64_" /D "ARM64" /D "_WIN64" /D "WINVER=0x0A00" /D "_WIN32_WINNT=0x0A00" `
+            @incFlags "umd12_src\test_native_d3d12.cpp" `
+            /Fo"out_umd12\test_native_d3d12.obj" `
+            /Fe"out_umd12\test_native_d3d12.exe" `
+            /link @libFlags d3d12.lib dxgi.lib ole32.lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & $dumpbin /headers out_umd12\lapis_umd12.dll | Select-String -Pattern "machine"
+          & $dumpbin /exports out_umd12\lapis_umd12.dll
+          Get-ChildItem out_umd12
+
+      - name: Upload Lapis UMD12 ARM64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lapis-umd12-arm64
+          path: out_umd12/*
