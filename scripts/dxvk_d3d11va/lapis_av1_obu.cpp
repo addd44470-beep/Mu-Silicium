@@ -295,7 +295,8 @@ bool AssembleAv1ObuFrame(
     const uint8_t*                 bitstream,
     size_t                         bitstreamSize,
     bool                           emitSeqHdr,
-    std::vector<uint8_t>&          out)
+    std::vector<uint8_t>&          out,
+    const int32_t                  (*prevGmParams)[6])
 {
     out.clear();
     if (!bitstream || bitstreamSize == 0)
@@ -679,6 +680,7 @@ bool AssembleAv1ObuFrame(
 
     // global_motion_params() (§5.9.24)
     if (!frameIsIntra) {
+        static const int32_t kDefaultGm[6] = { 0, 0, (1 << 16), 0, 0, (1 << 16) };
         for (int i = 0; i < 7; ++i) {
             uint8_t wmtype = pp.frame_refs[i].wminvalid ? 0u : (pp.frame_refs[i].wmtype & 3u);
             if (wmtype == 0) {
@@ -692,27 +694,30 @@ bool AssembleAv1ObuFrame(
                     bw.writeBit(isTrans ? 1u : 0u);
                 }
                 const int32_t* mat = pp.frame_refs[i].wmmat;
-                // AV1 §5.9.24: k = 2 (GM_ABS_ALPHA_BITS=12, GM_ABS_TRANS_BITS=12, GM_ABS_TRANS_ONLY_BITS=9)
+                const int32_t* prev = prevGmParams ? prevGmParams[i] : kDefaultGm;
+                // AV1 §5.9.24 / §5.9.26: decode_subexp always uses k = 3;
+                // WARPEDMODEL_PREC_BITS = 16, GM_ALPHA_PREC_BITS = 15 (precDiff=1),
+                // GM_TRANS_PREC_BITS = 6 (precDiff=10), GM_TRANS_ONLY_PREC_BITS = 3 (precDiff=13+!hp).
                 if (wmtype == 1) { // TRANSLATION
                     uint32_t absBits = 9u - (pp.coding.high_precision_mv ? 0u : 1u);
-                    uint32_t precShift = 3u + (pp.coding.high_precision_mv ? 0u : 1u);
+                    uint32_t precDiff = 13u + (pp.coding.high_precision_mv ? 0u : 1u);
                     int32_t lim = 1 << absBits;
-                    bw.writeSubexpRef(mat[0] >> precShift, 0, -lim, lim + 1, 2);
-                    bw.writeSubexpRef(mat[1] >> precShift, 0, -lim, lim + 1, 2);
+                    bw.writeSubexpRef(mat[0] >> precDiff, prev[0] >> precDiff, -lim, lim + 1, 3);
+                    bw.writeSubexpRef(mat[1] >> precDiff, prev[1] >> precDiff, -lim, lim + 1, 3);
                 } else if (wmtype == 2) { // ROTZOOM
                     int32_t lim = 1 << 12;
-                    bw.writeSubexpRef(mat[2] >> 4, 1 << 12, -lim, lim + 1, 2);
-                    bw.writeSubexpRef(mat[3] >> 4, 0, -lim, lim + 1, 2);
-                    bw.writeSubexpRef(mat[0] >> 6, 0, -lim, lim + 1, 2);
-                    bw.writeSubexpRef(mat[1] >> 6, 0, -lim, lim + 1, 2);
+                    bw.writeSubexpRef((mat[2] - (1 << 16)) >> 1, (prev[2] - (1 << 16)) >> 1, -lim, lim + 1, 3);
+                    bw.writeSubexpRef(mat[3] >> 1, prev[3] >> 1, -lim, lim + 1, 3);
+                    bw.writeSubexpRef(mat[0] >> 10, prev[0] >> 10, -lim, lim + 1, 3);
+                    bw.writeSubexpRef(mat[1] >> 10, prev[1] >> 10, -lim, lim + 1, 3);
                 } else { // AFFINE
                     int32_t lim = 1 << 12;
-                    bw.writeSubexpRef(mat[2] >> 4, 1 << 12, -lim, lim + 1, 2);
-                    bw.writeSubexpRef(mat[3] >> 4, 0, -lim, lim + 1, 2);
-                    bw.writeSubexpRef(mat[4] >> 4, 0, -lim, lim + 1, 2);
-                    bw.writeSubexpRef(mat[5] >> 4, 1 << 12, -lim, lim + 1, 2);
-                    bw.writeSubexpRef(mat[0] >> 6, 0, -lim, lim + 1, 2);
-                    bw.writeSubexpRef(mat[1] >> 6, 0, -lim, lim + 1, 2);
+                    bw.writeSubexpRef((mat[2] - (1 << 16)) >> 1, (prev[2] - (1 << 16)) >> 1, -lim, lim + 1, 3);
+                    bw.writeSubexpRef(mat[3] >> 1, prev[3] >> 1, -lim, lim + 1, 3);
+                    bw.writeSubexpRef(mat[4] >> 1, prev[4] >> 1, -lim, lim + 1, 3);
+                    bw.writeSubexpRef((mat[5] - (1 << 16)) >> 1, (prev[5] - (1 << 16)) >> 1, -lim, lim + 1, 3);
+                    bw.writeSubexpRef(mat[0] >> 10, prev[0] >> 10, -lim, lim + 1, 3);
+                    bw.writeSubexpRef(mat[1] >> 10, prev[1] >> 10, -lim, lim + 1, 3);
                 }
             }
         }

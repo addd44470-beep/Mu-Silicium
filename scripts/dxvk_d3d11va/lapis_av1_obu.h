@@ -260,6 +260,7 @@ bool AssembleAv1ObuFrame(
     const uint8_t*                 bitstream,
     size_t                         bitstreamSize,
     bool                           emitSeqHdr,
-    std::vector<uint8_t>&          out);
+    std::vector<uint8_t>&          out,
+    const int32_t                  (*prevGmParams)[6] = nullptr);
 
 } // namespace lapis_va
