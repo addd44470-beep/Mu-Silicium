@@ -1,0 +1,167 @@
+name: Build Lapis UMD11 Multi-Arch (ARM64X + x86)
+
+on:
+  push:
+    paths:
+      - 'lapis_umd11_arm64.zip'
+      - '.github/workflows/build_lapis_umd11_multiarch.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract lapis_umd11_arm64.zip
+        shell: powershell
+        run: |
+          Expand-Archive -Path lapis_umd11_arm64.zip -DestinationPath umd11_src -Force
+          Get-ChildItem umd11_src
+
+      - name: Install WDK & SDK NuGet packages (ARM64 + x64 + x86)
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force -Path wdk_pkgs | Out-Null
+          nuget install Microsoft.Windows.SDK.CPP -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+          nuget install Microsoft.Windows.SDK.CPP.arm64 -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+          nuget install Microsoft.Windows.SDK.CPP.x64 -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+          nuget install Microsoft.Windows.SDK.CPP.x86 -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+          nuget install Microsoft.Windows.WDK.ARM64 -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+          nuget install Microsoft.Windows.WDK.x86 -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+
+      - name: Build lapis_umd11.dll (ARM64X) & lapis_umd11_x86.dll (x86)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (-not $vsPath) { throw "MSVC ARM64 tools not found" }
+          $vcTools = (Get-ChildItem "$vsPath\VC\Tools\MSVC" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          Write-Host "VC_TOOLS=$vcTools"
+          Write-Host "VC_LIBS=$( (Get-ChildItem "$vcTools\lib" -Directory | Select-Object -ExpandProperty Name) -join ',' )"
+
+          $clArm   = "$vcTools\bin\Hostx64\arm64\cl.exe"
+          $linkArm = "$vcTools\bin\Hostx64\arm64\link.exe"
+          $clX86   = "$vcTools\bin\Hostx64\x86\cl.exe"
+          $linkX86 = "$vcTools\bin\Hostx64\x86\link.exe"
+          $dumpbin = "$vcTools\bin\Hostx64\arm64\dumpbin.exe"
+
+          if (-not (Test-Path "$vcTools\lib\arm64ec")) {
+            Write-Host "ARM64EC VC libs missing; installing Microsoft.VisualStudio.Component.VC.Tools.ARM64EC..."
+            $inst = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+            Start-Process -FilePath $inst -ArgumentList "modify","--installPath",$vsPath,"--add","Microsoft.VisualStudio.Component.VC.Tools.ARM64EC","--quiet","--norestart" -Wait
+            $vcTools = (Get-ChildItem "$vsPath\VC\Tools\MSVC" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+            Write-Host "POST_INSTALL VC_LIBS=$( (Get-ChildItem "$vcTools\lib" -Directory | Select-Object -ExpandProperty Name) -join ',' )"
+          }
+          if (-not (Test-Path "$vcTools\lib\arm64ec")) {
+            throw "MSVC ARM64EC libs still missing at $vcTools\lib\arm64ec"
+          }
+
+          $sdkPkg    = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.SDK.CPP.10.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $sdkArmPkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.SDK.CPP.arm64.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $sdkX64Pkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.SDK.CPP.x64.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $sdkX86Pkg = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.SDK.CPP.x86.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $wdkPkg    = (Get-ChildItem wdk_pkgs -Directory -Filter "Microsoft.Windows.WDK.ARM64.*" | Sort-Object Name -Descending | Select-Object -First 1).FullName
+
+          $incUcrt   = (Get-ChildItem "$sdkPkg\c\Include" -Recurse -Filter "stdio.h" | Select-Object -First 1).DirectoryName
+          $incUm     = (Get-ChildItem "$sdkPkg\c\Include" -Recurse -Filter "windows.h" | Select-Object -First 1).DirectoryName
+          $incShared = (Get-ChildItem "$sdkPkg\c\Include" -Recurse -Filter "winapifamily.h" | Select-Object -First 1).DirectoryName
+          $incWdkUm  = (Get-ChildItem "$wdkPkg\c\Include" -Recurse -Filter "d3d10umddi.h" -EA SilentlyContinue | Select-Object -First 1).DirectoryName
+          $incWdkSh  = (Get-ChildItem "$wdkPkg\c\Include","$sdkPkg\c\Include" -Recurse -Filter "d3dkmthk.h" -EA SilentlyContinue | Select-Object -First 1).DirectoryName
+          $incWdkKm  = (Get-ChildItem "$wdkPkg\c\Include" -Recurse -Filter "d3dkmddi.h" -EA SilentlyContinue | Select-Object -First 1).DirectoryName
+
+          $incDirs  = @("umd11_src", $incWdkUm, $incWdkSh, $incWdkKm, $incUm, $incShared, $incUcrt, "$vcTools\include") | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
+          $incFlags = @()
+          foreach ($d in $incDirs) { $incFlags += "/I"; $incFlags += $d }
+
+          $srcs = @(
+            "lapis_umd11_adapter.cpp",
+            "lapis_umd11_resource.cpp",
+            "lapis_umd11_3d.cpp",
+            "lapis_umd11_dxvk_wrap.cpp",
+            "lapis_umd11_video.cpp",
+            "lapis_umd11_vpu.cpp",
+            "lapis_umd11_vk.cpp",
+            "lapis_h264_annexb.cpp",
+            "lapis_hevc_annexb.cpp",
+            "lapis_av1_obu.cpp"
+          )
+
+          New-Item -ItemType Directory -Force -Path out_arm64, out_ec, out_x86, out_multiarch | Out-Null
+
+          $objsArm = @()
+          $objsEc  = @()
+          $objsX86 = @()
+          foreach ($s in $srcs) {
+            $base = [System.IO.Path]::GetFileNameWithoutExtension($s)
+            $oa = "out_arm64\$base.obj"; $objsArm += $oa
+            & $clArm /nologo /c /O2 /MT /std:c++17 /W3 /wd4100 /wd4201 /wd4214 `
+              /D "_ARM64_" /D "ARM64" /D "_WIN64" /D "WINVER=0x0A00" /D "_WIN32_WINNT=0x0A00" /D "NTDDI_VERSION=0x0A000010" `
+              /D "LAPIS_UMD11_FLAT_INCLUDES=1" @incFlags /Fo"$oa" "umd11_src\$s"
+            if ($LASTEXITCODE -ne 0) { throw "ARM64 compile failed on $s" }
+
+            $oe = "out_ec\$base.obj"; $objsEc += $oe
+            & $clArm /nologo /arm64EC /c /O2 /MT /std:c++17 /W3 /wd4100 /wd4201 /wd4214 `
+              /D "_ARM64EC_" /D "_AMD64_" /D "_WIN64" /D "WINVER=0x0A00" /D "_WIN32_WINNT=0x0A00" /D "NTDDI_VERSION=0x0A000010" `
+              /D "LAPIS_UMD11_FLAT_INCLUDES=1" @incFlags /Fo"$oe" "umd11_src\$s"
+            if ($LASTEXITCODE -ne 0) { throw "ARM64EC compile failed on $s" }
+
+            $ox = "out_x86\$base.obj"; $objsX86 += $ox
+            & $clX86 /nologo /c /O2 /MT /std:c++17 /W3 /wd4100 /wd4201 /wd4214 `
+              /D "_X86_" /D "WIN32" /D "WINVER=0x0A00" /D "_WIN32_WINNT=0x0A00" /D "NTDDI_VERSION=0x0A000010" `
+              /D "LAPIS_UMD11_FLAT_INCLUDES=1" @incFlags /Fo"$ox" "umd11_src\$s"
+            if ($LASTEXITCODE -ne 0) { throw "x86 compile failed on $s" }
+          }
+
+          # Link ARM64X hybrid DLL
+          $libUcrtArm = (Get-ChildItem "$sdkArmPkg\c\Lib" -Recurse -Filter "libucrt.lib" | Where-Object { $_.FullName -match "\\arm64\\" } | Select-Object -First 1).DirectoryName
+          $libUmArm   = (Get-ChildItem "$sdkArmPkg\c\Lib" -Recurse -Filter "kernel32.lib" | Where-Object { $_.FullName -match "\\arm64\\" } | Select-Object -First 1).DirectoryName
+          $libUcrtX64 = (Get-ChildItem "$sdkX64Pkg\c\Lib" -Recurse -Filter "libucrt.lib" | Where-Object { $_.FullName -match "\\x64\\" } | Select-Object -First 1).DirectoryName
+          $libUmX64   = (Get-ChildItem "$sdkX64Pkg\c\Lib" -Recurse -Filter "kernel32.lib" | Where-Object { $_.FullName -match "\\x64\\" } | Select-Object -First 1).DirectoryName
+          $armXLibDirs = @("$vcTools\lib\arm64", "$vcTools\lib\arm64ec", $libUcrtArm, $libUmArm, $libUcrtX64, $libUmX64) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
+          $armXLibFlags = @()
+          foreach ($d in $armXLibDirs) { $armXLibFlags += "/LIBPATH:$d" }
+          Write-Host ("ARM64X_LIB=" + ($armXLibDirs -join ";"))
+
+          & $linkArm /nologo /DLL /MACHINE:ARM64X /OPT:REF /OPT:ICF `
+            /DEF:"umd11_src\lapis_umd11.def" `
+            /DEFARM64NATIVE:"umd11_src\lapis_umd11.def" `
+            @armXLibFlags `
+            /OUT:"out_multiarch\lapis_umd11.dll" @objsArm @objsEc `
+            kernel32.lib user32.lib gdi32.lib advapi32.lib
+          if ($LASTEXITCODE -ne 0) { throw "ARM64X link failed" }
+
+          # Link x86 DLL
+          $libUcrtX86 = (Get-ChildItem "$sdkX86Pkg\c\Lib" -Recurse -Filter "libucrt.lib" | Where-Object { $_.FullName -match "\\x86\\" } | Select-Object -First 1).DirectoryName
+          $libUmX86   = (Get-ChildItem "$sdkX86Pkg\c\Lib" -Recurse -Filter "kernel32.lib" | Where-Object { $_.FullName -match "\\x86\\" } | Select-Object -First 1).DirectoryName
+          $x86LibDirs = @("$vcTools\lib\x86", $libUcrtX86, $libUmX86) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
+          $x86LibFlags = @()
+          foreach ($d in $x86LibDirs) { $x86LibFlags += "/LIBPATH:$d" }
+          Write-Host ("X86_LIB=" + ($x86LibDirs -join ";"))
+
+          & $linkX86 /nologo /DLL /MACHINE:X86 /OPT:REF /OPT:ICF `
+            /DEF:"umd11_src\lapis_umd11.def" `
+            @x86LibFlags `
+            /OUT:"out_multiarch\lapis_umd11_x86.dll" @objsX86 `
+            kernel32.lib user32.lib gdi32.lib advapi32.lib
+          if ($LASTEXITCODE -ne 0) { throw "x86 link failed" }
+
+          Write-Host "=== ARM64X headers / exports / dependents ==="
+          & $dumpbin /headers out_multiarch\lapis_umd11.dll | Select-String -Pattern "machine|CHPE|Hybrid|ARM64X"
+          & $dumpbin /exports out_multiarch\lapis_umd11.dll
+          & $dumpbin /dependents out_multiarch\lapis_umd11.dll
+
+          Write-Host "=== x86 headers / exports / dependents ==="
+          & $dumpbin /headers out_multiarch\lapis_umd11_x86.dll | Select-String -Pattern "machine"
+          & $dumpbin /exports out_multiarch\lapis_umd11_x86.dll
+          & $dumpbin /dependents out_multiarch\lapis_umd11_x86.dll
+
+          Get-ChildItem out_multiarch
+
+      - name: Upload Lapis UMD11 Multi-Arch artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lapis-umd11-multiarch
+          path: out_multiarch/*.dll
