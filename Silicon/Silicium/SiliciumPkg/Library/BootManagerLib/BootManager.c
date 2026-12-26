@@ -5,6 +5,7 @@
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
 
+#include <Guid/EventGroup.h>
 #include <Library/BaseLib.h>
 #include <Library/PcdLib.h>
 #include <Library/DebugLib.h>
@@ -162,14 +163,37 @@ PlatformBootManagerPriorityBoot (IN OUT UINT16 **BootNext)
   // Get Boot Manager Flag
   BootManagerFlag = EnterBootManager ();
   if (BootManagerFlag == FALSE) {
-    // Connect all controllers (UFS/ESP) and directly boot "Internal Storage" (same path as selecting it in v20 menu)
+    // Match v20 BootManagerMenuApp settle order before launching bootmgfw.efi:
+    // 1. Connect all controllers (UFS/ESP) and refresh boot options
+    // 2. Drain any spurious ButtonsDxe SCAN_UP keys from ConIn (prevents post-BSOD bootmgfw stall/recovery trap)
+    // 3. Pre-signal ReadyToBoot + 500ms settle so LapisPcieDxe/LapisGpuPowerDxe finish BEFORE bootmgfw.efi touches ESP
     EfiBootManagerConnectAll ();
+    EfiBootManagerRefreshAllBootOption ();
+    if (gST->ConIn != NULL) {
+      (VOID)gST->ConIn->Reset (gST->ConIn, FALSE);
+    }
+    EfiEventGroupSignal (&gEfiEventReadyToBootGuid);
+    gBS->Stall (500000);
+    if (gST->ConIn != NULL) {
+      (VOID)gST->ConIn->Reset (gST->ConIn, FALSE);
+    }
+
     BootOptions = EfiBootManagerGetLoadOptions (&BootOptionCount, LoadOptionTypeBoot);
     if (BootOptions != NULL) {
+      BOOLEAN Booted = FALSE;
       for (UINTN i = 0; i < BootOptionCount; i++) {
         if (BootOptions[i].Description != NULL && StrCmp (BootOptions[i].Description, L"Internal Storage") == 0) {
           EfiBootManagerBoot (&BootOptions[i]);
+          Booted = TRUE;
           break;
+        }
+      }
+      if (!Booted) {
+        for (UINTN i = 0; i < BootOptionCount; i++) {
+          if (BootOptions[i].Description != NULL && StrCmp (BootOptions[i].Description, L"Windows Boot Manager") == 0) {
+            EfiBootManagerBoot (&BootOptions[i]);
+            break;
+          }
         }
       }
       EfiBootManagerFreeLoadOptions (BootOptions, BootOptionCount);

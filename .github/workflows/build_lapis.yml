@@ -118,7 +118,7 @@ jobs:
           grep -n "define LAPIS_STAGE" Platforms/Lenovo/lapisPkg/Drivers/LapisPcieDxe/LapisPcieDxe.c
           grep -n "SSDT-PCIE\|SSDT-GPU" Platforms/Lenovo/lapisPkg/AcpiTables/AcpiTables.inf
           python3 ./build_uefi.py -d lapis -r RELEASE -c
-          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v22-autoboot-release.img
+          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v23-autoboot-release.img
 
       - name: Publish images to GitHub Release
         if: success()
@@ -126,18 +126,18 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ls -lh out_imgs/
-          if gh release view lapis-v22 >/dev/null 2>&1; then
-            gh release upload lapis-v22 out_imgs/*.img --clobber
+          if gh release view lapis-v23 >/dev/null 2>&1; then
+            gh release upload lapis-v23 out_imgs/*.img --clobber
           else
-            gh release create lapis-v22 out_imgs/*.img \
-              --title "TB520FU (lapis) UEFI v22 - Auto-Boot Internal Storage (ConnectAll + Direct Boot)" \
-              --notes "v20 gpupnp + audio_mask80_clean baseline with PcdPlatformBootTimeOut=2, EnterBootManager()=FALSE, and PlatformBootManagerPriorityBoot() calling EfiBootManagerConnectAll() + directly booting 'Internal Storage' (matching manual v20 menu selection). Fallback: lapis-v20."
+            gh release create lapis-v23 out_imgs/*.img \
+              --title "TB520FU (lapis) UEFI v23 - Post-BSOD Safe Auto-Boot (No ESP Timer Race)" \
+              --notes "Fixes v22 post-BSOD boot hang: BootManager now runs ConnectAll + RefreshAllBootOption + ConIn drain + pre-ReadyToBoot settle before launching bootmgfw.efi, and LapisPcieDxe removes the 500ms periodic ESP FAT32 timer and FsNotifyCb."
           fi
       - name: Upload bundle
         if: success()
         uses: actions/upload-artifact@v7
         with:
-          name: lapis-uefi-v22-bundle
+          name: lapis-uefi-v23-bundle
           path: out_imgs/*.img
           compression-level: 9
 
