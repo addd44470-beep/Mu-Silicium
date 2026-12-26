@@ -118,7 +118,7 @@ jobs:
           grep -n "define LAPIS_STAGE" Platforms/Lenovo/lapisPkg/Drivers/LapisPcieDxe/LapisPcieDxe.c
           grep -n "SSDT-PCIE\|SSDT-GPU" Platforms/Lenovo/lapisPkg/AcpiTables/AcpiTables.inf
           python3 ./build_uefi.py -d lapis -r RELEASE -c
-          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v24-autoboot-menu-release.img
+          cp -v ./Mu-lapis-0.img out_imgs/Mu-lapis-v25-gpu-irq-release.img
 
       - name: Publish images to GitHub Release
         if: success()
@@ -126,18 +126,18 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ls -lh out_imgs/
-          if gh release view lapis-v24 >/dev/null 2>&1; then
-            gh release upload lapis-v24 out_imgs/*.img --clobber
+          if gh release view lapis-v25 >/dev/null 2>&1; then
+            gh release upload lapis-v25 out_imgs/*.img --clobber
           else
-            gh release create lapis-v24 out_imgs/*.img \
-              --title "TB520FU (lapis) UEFI v24 - Safe Auto-Boot + Restored UEFI Menu Hotkey" \
-              --notes "Keeps v23 post-BSOD fix (ConnectAll + RefreshAllBootOption + pre-ReadyToBoot settle, no LapisPcieDxe 500ms ESP timer), and adds a 1.5s Vol Up/Esc/F2/F12 hotkey poll after initial ConIn drain so the UEFI Boot Manager menu can always be opened."
+            gh release create lapis-v25 out_imgs/*.img \
+              --title "TB520FU (lapis) UEFI v25 - Safe Auto-Boot + Menu Hotkey + GPU IRQ 0x14C" \
+              --notes "Builds on v24 (safe auto-boot + 1.5s UEFI menu hotkey) and adds KGSL/RBBM GIC SPI 300 (ACPI GSIV 0x14C, Level/ActiveHigh, Shared) to SSDT-GPU (ACPI\\LAPI0750) for WDDM 2.0 CP_CACHE_FLUSH_TS hardware fence interrupt wakeup."
           fi
       - name: Upload bundle
         if: success()
         uses: actions/upload-artifact@v7
         with:
-          name: lapis-uefi-v24-bundle
+          name: lapis-uefi-v25-bundle
           path: out_imgs/*.img
           compression-level: 9
 
