@@ -165,19 +165,39 @@ PlatformBootManagerPriorityBoot (IN OUT UINT16 **BootNext)
   if (BootManagerFlag == FALSE) {
     // Match v20 BootManagerMenuApp settle order before launching bootmgfw.efi:
     // 1. Connect all controllers (UFS/ESP) and refresh boot options
-    // 2. Drain any spurious ButtonsDxe SCAN_UP keys from ConIn (prevents post-BSOD bootmgfw stall/recovery trap)
-    // 3. Pre-signal ReadyToBoot + 500ms settle so LapisPcieDxe/LapisGpuPowerDxe finish BEFORE bootmgfw.efi touches ESP
+    // 2. Drain any spurious ButtonsDxe SCAN_UP keys buffered prior to settle
+    // 3. Pre-signal ReadyToBoot + 1.5s hotkey poll (allows Vol Up / Esc / F2 / F12
+    //    to enter the UEFI Boot Manager menu while letting LapisPcieDxe/LapisGpuPowerDxe settle)
     EfiBootManagerConnectAll ();
     EfiBootManagerRefreshAllBootOption ();
     if (gST->ConIn != NULL) {
       (VOID)gST->ConIn->Reset (gST->ConIn, FALSE);
     }
     EfiEventGroupSignal (&gEfiEventReadyToBootGuid);
-    gBS->Stall (500000);
     if (gST->ConIn != NULL) {
+      EFI_INPUT_KEY Key;
+      for (UINTN Poll = 0; Poll < 30; Poll++) {
+        if (!EFI_ERROR (gST->ConIn->ReadKeyStroke (gST->ConIn, &Key))) {
+          if (Key.ScanCode == SCAN_UP || Key.ScanCode == SCAN_ESC ||
+              Key.ScanCode == SCAN_F2 || Key.ScanCode == SCAN_F12) {
+            BootManagerFlag = TRUE;
+            break;
+          }
+        }
+        gBS->Stall (50000);
+      }
+    } else {
+      gBS->Stall (500000);
+    }
+    if (EnterBootManager ()) {
+      BootManagerFlag = TRUE;
+    }
+    if (BootManagerFlag == FALSE && gST->ConIn != NULL) {
       (VOID)gST->ConIn->Reset (gST->ConIn, FALSE);
     }
+  }
 
+  if (BootManagerFlag == FALSE) {
     BootOptions = EfiBootManagerGetLoadOptions (&BootOptionCount, LoadOptionTypeBoot);
     if (BootOptions != NULL) {
       BOOLEAN Booted = FALSE;
